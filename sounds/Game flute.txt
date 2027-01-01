@@ -1,0 +1,12 @@
+# Game flute. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Winds
+order = 9
+instrument = 74
+brightness = 0.6
+movement = 0
+attack = 8
+sustain = 1
+release = 200
+vibrato = 0.25
+echo = 0.4
+reverb = 0.08

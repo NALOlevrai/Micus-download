@@ -1,0 +1,11 @@
+# Kalimba. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Pluck
+order = 2
+shape = 0.1
+metal = 0.4
+brightness = 0.7
+attack = 1
+decay = 700
+sustain = 0
+release = 250
+reverb = 0.25

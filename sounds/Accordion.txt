@@ -1,0 +1,10 @@
+# Accordion. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Keys
+order = 11
+instrument = 22
+brightness = 1
+movement = 0
+attack = 1
+sustain = 1
+release = 300
+reverb = 0.12

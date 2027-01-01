@@ -1,0 +1,10 @@
+# 8-bit lead. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Lead
+order = 2
+shape = 1
+brightness = 1
+resonance = 0
+attack = 1
+decay = 50
+sustain = 0.85
+release = 40

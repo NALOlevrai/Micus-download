@@ -1,0 +1,13 @@
+# Whistle. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Lead
+order = 3
+shape = 0
+noise = 0.07
+brightness = 0.9
+attack = 60
+decay = 100
+sustain = 0.9
+release = 150
+vibrato = 0.5
+glide = 80
+reverb = 0.3

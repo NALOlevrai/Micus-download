@@ -1,0 +1,6 @@
+target/
+trash/
+
+# graphify map
+graphify-out/
+testdata/

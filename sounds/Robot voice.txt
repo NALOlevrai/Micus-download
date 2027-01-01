@@ -1,0 +1,16 @@
+# Robot voice. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Lead
+order = 8
+shape = 0.85
+brightness = 0.8
+resonance = 0.2
+attack = 10
+decay = 200
+sustain = 1
+release = 120
+vowel = 1
+bend = -3
+unison = 0.15
+drive = 0.35
+echo = 0.1
+volume = 0.47

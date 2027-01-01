@@ -1,0 +1,12 @@
+# Bright piano. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Keys
+order = 2
+shape = 0.3
+metal = 0.22
+brightness = 0.8
+movement = 0.3
+attack = 2
+decay = 1300
+sustain = 0
+release = 250
+reverb = 0.1

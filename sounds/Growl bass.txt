@@ -1,0 +1,15 @@
+# Growl bass. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Bass
+order = 8
+shape = 0.72
+brightness = 0.42
+resonance = 0.35
+attack = 4
+decay = 400
+sustain = 1
+release = 140
+unison = 0.55
+sub = 0.35
+bloom = 0.5
+drive = 0.3
+volume = 0.47

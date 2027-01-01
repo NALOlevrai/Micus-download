@@ -1,0 +1,12 @@
+# Pluck bass. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Bass
+order = 2
+shape = 0.7
+brightness = 0.3
+resonance = 0.25
+movement = 0.5
+attack = 1
+decay = 280
+sustain = 0
+release = 90
+drive = 0.1

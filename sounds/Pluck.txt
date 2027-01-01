@@ -1,0 +1,13 @@
+# Pluck. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Pluck
+order = 1
+shape = 0.5
+metal = 0.1
+brightness = 0.55
+movement = 0.5
+attack = 1
+decay = 350
+sustain = 0
+release = 150
+echo = 0.2
+reverb = 0.15

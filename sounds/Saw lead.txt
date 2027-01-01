@@ -1,0 +1,15 @@
+# Saw lead. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Lead
+order = 1
+shape = 0.7
+brightness = 0.75
+resonance = 0.15
+attack = 8
+decay = 200
+sustain = 0.8
+release = 150
+vibrato = 0.3
+glide = 60
+drive = 0.1
+echo = 0.25
+reverb = 0.15

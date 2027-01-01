@@ -1,0 +1,13 @@
+# Dream guitar. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Guitar
+order = 6
+instrument = 28
+brightness = 0.72
+movement = 0
+attack = 1
+sustain = 1
+release = 1500
+vibrato = 0.12
+chorus = 0.8
+echo = 0.35
+reverb = 0.45

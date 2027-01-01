@@ -1,0 +1,12 @@
+# Soft piano. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Keys
+order = 1
+shape = 0.12
+metal = 0.12
+brightness = 0.55
+movement = 0.35
+attack = 3
+decay = 1800
+sustain = 0
+release = 350
+reverb = 0.15

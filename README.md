@@ -1,8 +1,15 @@
-﻿# Micus
+# Micus
 
-Audio editor and music app for Windows 10/11 (64-bit), by LAON Studio.
+![Micus with a three-track song open and the list of songs on the left](docs/screenshot.png)
 
-**Download:** [Micus.zip](https://github.com/NALOlevrai/Micus-download/releases/latest/download/Micus.zip), unzip it, then open `micus.exe`.
+[Download Micus for Windows](https://github.com/NALOlevrai/Micus-download/releases/latest/download/Micus.zip)
 
-Windows may warn the first time (unsigned app): click *More info*, then *Run anyway*.
+The exe is not signed, so Windows may warn the first time: click **More info**, then **Run anyway**.
 
+Licence: [GPL-3.0](LICENSE).
+
+## Build
+
+With [Rust](https://rustup.rs) and the Visual Studio C++ build tools, on Windows:
+
+    cargo build --release --locked

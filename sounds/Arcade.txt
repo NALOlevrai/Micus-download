@@ -1,0 +1,21 @@
+# Arcade. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Lead
+order = 3
+shape = 1
+pulse = 0.7
+brightness = 0.85
+resonance = 0
+attack = 2
+decay = 200
+sustain = 0.9
+release = 150
+vibrato = 0.1
+unison = 0.2
+width = 1
+sub = 0.25
+fenv = 0.1
+drive = 0.04
+echo = 0.15
+reverb = 0.35
+clarity = 1
+volume = 0.53

@@ -1,0 +1,10 @@
+# Grand piano: a recorded instrument (downloaded once). Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Keys
+order = 2
+instrument = 1
+brightness = 1
+movement = 0
+attack = 1
+sustain = 1
+release = 550
+reverb = 0.12

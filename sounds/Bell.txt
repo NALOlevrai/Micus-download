@@ -1,0 +1,11 @@
+# Bell. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Pluck
+order = 3
+shape = 0
+metal = 0.8
+brightness = 0.85
+attack = 1
+decay = 3000
+sustain = 0
+release = 3000
+reverb = 0.4

@@ -1,0 +1,17 @@
+# Riser. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = FX
+order = 3
+shape = 0.667
+noise = 0.15
+brightness = 0.5
+resonance = 0.4
+movement = 0.4
+attack = 2500
+decay = 4000
+sustain = 1
+release = 500
+bend = -24
+unison = 0.6
+width = 1
+reverb = 0.4
+volume = 0.47

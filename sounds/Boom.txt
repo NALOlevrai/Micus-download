@@ -1,0 +1,15 @@
+# Boom. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = FX
+order = 5
+shape = 0.1
+noise = 0.03
+brightness = 0.6
+attack = 1
+decay = 2500
+sustain = 0
+release = 1500
+octave = -1
+bend = 24
+drive = 0.5
+reverb = 0.35
+volume = 0.48

@@ -1,0 +1,10 @@
+# Brass section: a recorded instrument (downloaded once). Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Winds
+order = 5
+instrument = 62
+brightness = 1
+movement = 0
+attack = 1
+sustain = 1
+release = 500
+reverb = 0.14

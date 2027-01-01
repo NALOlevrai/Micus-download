@@ -1,0 +1,49 @@
+Third-party notices for Micus
+=============================
+
+Micus is free software under the GNU General Public License version 3 (see
+LICENSE). micus.exe and micus-cli.exe include the code listed below. Each part
+keeps its own license, and all of them are compatible with GPL-3.0.
+
+Bundled C libraries
+- LAME, the MP3 encoder (https://lame.sourceforge.io/), built from the
+  mp3lame-sys crate: GNU Library General Public License version 2 or later.
+  Full text at the end of this file.
+- libvorbis with the aoTuV tuning, the Ogg Vorbis encoder
+  (https://xiph.org/vorbis/, https://ao-yumi.github.io/aotuv_web/): BSD 3-Clause,
+  text below under "Used by: aotuv_lancer_vorbis_sys".
+- libogg (https://xiph.org/ogg/): BSD 3-Clause, text below under
+  "Used by: aotuv_lancer_vorbis_sys, ogg_next_sys".
+- RNNoise, the noise reduction (https://github.com/xiph/rnnoise), ported to
+  Rust as nnnoiseless: BSD 3-Clause, text below under "Used by: nnnoiseless".
+
+Font
+- Inter (https://rsms.me/inter/): SIL Open Font License 1.1. Full text at the
+  end of this file.
+
+Downloaded separately, not shipped
+Micus can download these on first use: the programs into %LOCALAPPDATA%\Micus\tools\,
+the instruments into %LOCALAPPDATA%\Micus\sounds\. They are not part of Micus and
+keep their own licenses:
+- yt-dlp (https://github.com/yt-dlp/yt-dlp): The Unlicense,
+  https://github.com/yt-dlp/yt-dlp/blob/master/LICENSE
+  Its Windows build bundles other components:
+  https://github.com/yt-dlp/yt-dlp/blob/master/THIRD_PARTY_LICENSES.txt
+- FFmpeg (https://ffmpeg.org/), GPL builds from gyan.dev or BtbN:
+  https://ffmpeg.org/legal.html
+- MuseScore General (https://musescore.org/en/handbook/3/soundfonts-and-sfz-files),
+  the SoundFont of the recorded instruments: MIT License, copyright Frank Wen
+  2000-02, Michael Cowgill 2014-17, S. Christian Collins 2018-20. Full text at
+  the end of this file.
+
+Rust crates
+Generated with cargo-about from Cargo.lock (sh outils/notices.sh): one entry per
+license text, with the crates that use it.
+{{#each licenses}}
+
+--------------------------------------------------------------------------------
+{{{name}}}
+Used by: {{#each used_by}}{{crate.name}} {{crate.version}}{{#unless @last}}, {{/unless}}{{/each}}
+
+{{{text}}}
+{{/each}}

@@ -1,0 +1,16 @@
+# Synth brass. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Lead
+order = 6
+shape = 0.667
+brightness = 0.4
+resonance = 0.15
+movement = 0.45
+attack = 70
+decay = 500
+sustain = 0.75
+release = 220
+unison = 0.3
+width = 0.6
+chorus = 0.2
+reverb = 0.2
+volume = 0.43

@@ -1,0 +1,11 @@
+# Clav. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Keys
+order = 5
+shape = 0.75
+brightness = 0.4
+resonance = 0.35
+movement = 0.6
+attack = 1
+decay = 250
+sustain = 0
+release = 80

@@ -1,0 +1,16 @@
+# Deep space. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Pad
+order = 8
+shape = 0.25
+metal = 0.2
+ratio = 2
+brightness = 0.35
+resonance = 0.35
+attack = 900
+decay = 2000
+sustain = 0.9
+release = 3000
+sub = 0.4
+bloom = 0.8
+echo = 0.3
+reverb = 0.8

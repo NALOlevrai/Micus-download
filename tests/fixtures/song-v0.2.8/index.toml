@@ -1,0 +1,74 @@
+version = 2
+redo = []
+
+[ui]
+name = "Night drive"
+view_start = 0.0
+frames_per_pixel = 0.0
+playhead = 0
+export_name = ""
+export_folder = ""
+export_format = ""
+format_picked = false
+track = 3
+track_heights = []
+exports = []
+
+[current]
+rate = 44100
+channels = 2
+
+[[current.tracks]]
+id = 2
+name = "ramp"
+mute = false
+solo = false
+volume_db = 0.0
+pan = 0.0
+blocks = [[0, 1, 0, 3000]]
+
+[[current.tracks]]
+id = 3
+name = "ramp copy"
+mute = false
+solo = false
+volume_db = 0.0
+pan = 0.0
+blocks = [[0, 1, 0, 1000], [1000, 1, 2000, 1000]]
+
+[[undo]]
+changes = []
+
+[undo.project]
+rate = 44100
+channels = 2
+
+[[undo.project.tracks]]
+id = 2
+name = "ramp"
+mute = false
+solo = false
+volume_db = 0.0
+pan = 0.0
+blocks = [[0, 1, 0, 3000]]
+
+[[undo.project.tracks]]
+id = 3
+name = "ramp copy"
+mute = false
+solo = false
+volume_db = 0.0
+pan = 0.0
+blocks = [[0, 1, 0, 3000]]
+
+[[sources]]
+id = 1
+rate = 44100
+channels = 2
+frames = 3000
+raw = true
+
+[sources.info]
+name = "ramp"
+codec = ""
+lossless = false

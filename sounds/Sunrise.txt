@@ -1,0 +1,20 @@
+# Sunrise. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Pad
+order = 3
+shape = 0.667
+brightness = 0.75
+resonance = 0.05
+attack = 6
+decay = 600
+sustain = 0.95
+release = 350
+unison = 0.42
+width = 1
+sub = 0.3
+fenv = 0.2
+bloom = 0.15
+drive = 0.05
+echo = 0.15
+reverb = 0.45
+clarity = 1
+volume = 0.53

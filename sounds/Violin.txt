@@ -1,0 +1,10 @@
+# Violin: a recorded instrument (downloaded once). Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Strings
+order = 1
+instrument = 41
+brightness = 1
+movement = 0
+attack = 1
+sustain = 1
+release = 600
+reverb = 0.18

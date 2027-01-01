@@ -1,0 +1,13 @@
+# Warm pad. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Pad
+order = 1
+shape = 0.55
+brightness = 0.4
+movement = 0.3
+attack = 900
+decay = 1500
+sustain = 0.8
+release = 1500
+vibrato = 0.15
+echo = 0.1
+reverb = 0.4

@@ -1,0 +1,11 @@
+# Choir: a recorded instrument (downloaded once). Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Pad
+order = 3
+instrument = 53
+brightness = 1
+movement = 0
+attack = 1
+sustain = 1
+release = 1700
+reverb = 0.25
+volume = 0.46

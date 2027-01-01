@@ -1,0 +1,15 @@
+# Tape dream. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Pad
+order = 6
+shape = 0.52
+brightness = 0.42
+attack = 250
+decay = 1200
+sustain = 0.85
+release = 2200
+vibrato = 0.35
+chorus = 1
+unison = 0.2
+echo = 0.25
+reverb = 0.6
+volume = 0.46

@@ -1,0 +1,11 @@
+# Ocarina. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Winds
+order = 8
+instrument = 80
+brightness = 1
+movement = 0
+attack = 1
+sustain = 1
+release = 250
+vibrato = 0.1
+reverb = 0.18

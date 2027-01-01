@@ -1,0 +1,11 @@
+# 8-bit pluck. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Pluck
+order = 7
+shape = 1.2
+brightness = 1
+resonance = 0
+attack = 1
+decay = 380
+sustain = 0
+release = 120
+echo = 0.2

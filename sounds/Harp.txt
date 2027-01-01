@@ -1,0 +1,10 @@
+# Harp: a recorded instrument (downloaded once). Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Strings
+order = 4
+instrument = 47
+brightness = 1
+movement = 0
+attack = 1
+sustain = 1
+release = 6000
+reverb = 0.18

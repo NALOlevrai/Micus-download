@@ -1,0 +1,16 @@
+# Hollow lead. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Lead
+order = 7
+shape = 0
+metal = 0.16
+ratio = 2
+brightness = 0.85
+attack = 15
+decay = 300
+sustain = 0.9
+release = 120
+vibrato = 0.2
+glide = 40
+echo = 0.15
+reverb = 0.2
+volume = 0.45

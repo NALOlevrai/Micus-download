@@ -1,0 +1,80 @@
+version = 2
+undo = []
+redo = []
+
+[ui]
+name = "M1 song"
+view_start = 0.0
+frames_per_pixel = 0.0
+playhead = 0
+export_name = ""
+export_folder = ""
+export_format = ""
+format_picked = false
+track_heights = []
+exports = []
+
+[current]
+rate = 48000
+channels = 2
+
+[[current.tracks]]
+id = 2
+name = "ramp"
+mute = false
+solo = false
+volume_db = 0.0
+pan = 0.0
+blocks = [[0, 1, 0, 3000]]
+
+[[current.tracks]]
+id = 3
+name = "Soft piano"
+mute = false
+solo = false
+volume_db = 0.0
+pan = 0.0
+blocks = []
+
+[current.tracks.instrument]
+preset = "Soft piano"
+
+[current.tracks.instrument.sound]
+attack = 5.0
+brightness = 0.8
+decay = 400.0
+drive = 0.0
+echo = 0.0
+glide = 0.0
+metal = 0.0
+movement = 0.0
+noise = 0.0
+release = 250.0
+resonance = 0.1
+reverb = 0.0
+shape = 0.25
+sustain = 0.6
+vibrato = 0.0
+volume = 0.7
+
+[[current.tracks.instrument.blocks]]
+offset = 480
+len = 4800
+notes = [[0, 2400, 60, 100], [2400, 2400, 67, 90]]
+
+[[current.tracks.instrument.blocks]]
+offset = 9600
+len = 4800
+notes = [[100, 1000, 72, 100]]
+
+[[sources]]
+id = 1
+rate = 48000
+channels = 2
+frames = 3000
+raw = true
+
+[sources.info]
+name = "ramp"
+codec = ""
+lossless = false

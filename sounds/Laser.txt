@@ -1,0 +1,14 @@
+# Laser. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = FX
+order = 2
+shape = 0.9
+brightness = 0.9
+resonance = 0.3
+attack = 1
+decay = 900
+sustain = 0
+release = 400
+bend = 24
+echo = 0.3
+reverb = 0.15
+volume = 0.47

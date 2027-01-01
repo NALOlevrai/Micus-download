@@ -1,0 +1,21 @@
+# Synth choir. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Pad
+order = 5
+shape = 0.6
+noise = 0.05
+brightness = 0.75
+resonance = 0
+attack = 40
+decay = 600
+sustain = 1
+release = 550
+vibrato = 0.12
+unison = 0.32
+width = 0.8
+sub = 0.15
+vowel = 0.9
+bloom = 0.1
+drive = 0.04
+reverb = 0.35
+clarity = 1
+volume = 0.48

@@ -1,0 +1,12 @@
+# Game strings. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Strings
+order = 7
+instrument = 51
+brightness = 0.62
+movement = 0
+attack = 30
+sustain = 1
+release = 450
+echo = 0.4
+reverb = 0.1
+volume = 0.47

@@ -1,0 +1,10 @@
+# Marimba. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Pluck
+order = 6
+instrument = 13
+brightness = 1
+movement = 0
+attack = 1
+sustain = 1
+release = 1500
+reverb = 0.15

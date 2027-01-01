@@ -1,0 +1,10 @@
+# French horn. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Winds
+order = 6
+instrument = 61
+brightness = 1
+movement = 0
+attack = 1
+sustain = 1
+release = 600
+reverb = 0.25

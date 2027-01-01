@@ -1,0 +1,55 @@
+version = 1
+
+[ui]
+name = "take one.wav"
+view_start = 0.0
+frames_per_pixel = 4.5
+playhead = 1500
+selection = [100, 900]
+export_name = "take one"
+export_folder = "C:/x"
+export_format = "flac"
+format_picked = true
+
+[current]
+rate = 44100
+channels = 2
+blocks = [[0, 1, 0, 1000], [1000, 1, 2000, 3000]]
+
+[[undo]]
+
+[undo.project]
+rate = 44100
+channels = 2
+blocks = [[0, 1, 0, 5000]]
+
+[[undo.changes]]
+
+[undo.changes.Remove]
+start = 1000
+end = 2000
+
+[[redo]]
+
+[redo.project]
+rate = 44100
+channels = 2
+blocks = [[0, 1, 500, 500], [500, 1, 2000, 3000]]
+
+[[redo.changes]]
+
+[redo.changes.Remove]
+start = 0
+end = 500
+
+[[sources]]
+id = 1
+rate = 44100
+channels = 2
+frames = 5000
+raw = true
+
+[sources.info]
+name = "ramp"
+codec = ""
+lossless = false

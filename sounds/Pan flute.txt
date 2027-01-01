@@ -1,0 +1,10 @@
+# Pan flute. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Winds
+order = 7
+instrument = 76
+brightness = 1
+movement = 0
+attack = 1
+sustain = 1
+release = 300
+reverb = 0.25

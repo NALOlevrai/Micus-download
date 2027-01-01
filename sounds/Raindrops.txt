@@ -1,0 +1,13 @@
+# Raindrops. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Pluck
+order = 8
+shape = 0
+metal = 0.12
+ratio = 4
+brightness = 0.9
+attack = 1
+decay = 350
+sustain = 0
+release = 300
+echo = 0.6
+reverb = 0.45

@@ -1,0 +1,13 @@
+# Acid bass. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Bass
+order = 7
+shape = 0.667
+brightness = 0.3
+resonance = 0.85
+attack = 1
+decay = 500
+sustain = 0.7
+release = 70
+fenv = 0.7
+glide = 50
+drive = 0.2

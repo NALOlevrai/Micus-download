@@ -1,0 +1,15 @@
+# Soft lead. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Lead
+order = 5
+shape = 0.3
+brightness = 0.62
+attack = 25
+decay = 300
+sustain = 0.9
+release = 350
+vibrato = 0.25
+glide = 90
+chorus = 0.6
+echo = 0.35
+reverb = 0.35
+volume = 0.46

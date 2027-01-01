@@ -1,0 +1,42 @@
+{
+  "count": 3,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 413854,
+      "name": "Door Slam Heavy.wav",
+      "duration": 2.35,
+      "username": "somebody",
+      "license": "https://creativecommons.org/licenses/by/4.0/",
+      "url": "https://freesound.org/people/somebody/sounds/413854/",
+      "previews": {
+        "preview-hq-mp3": "https://cdn.freesound.org/previews/413/413854_1234-hq.mp3",
+        "preview-lq-mp3": "https://cdn.freesound.org/previews/413/413854_1234-lq.mp3",
+        "preview-hq-ogg": "https://cdn.freesound.org/previews/413/413854_1234-hq.ogg",
+        "preview-lq-ogg": "https://cdn.freesound.org/previews/413/413854_1234-lq.ogg"
+      }
+    },
+    {
+      "id": 98123,
+      "name": "rain on window",
+      "duration": 61.5,
+      "username": "other_user",
+      "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "url": "https://freesound.org/people/other_user/sounds/98123/",
+      "previews": {
+        "preview-hq-mp3": "https://cdn.freesound.org/previews/98/98123_555-hq.mp3",
+        "preview-lq-mp3": "https://cdn.freesound.org/previews/98/98123_555-lq.mp3"
+      }
+    },
+    {
+      "id": 7,
+      "name": "no previews",
+      "duration": 1,
+      "username": "x",
+      "license": "https://creativecommons.org/licenses/by-nc/4.0/",
+      "url": "https://freesound.org/people/x/sounds/7/",
+      "previews": {}
+    }
+  ]
+}

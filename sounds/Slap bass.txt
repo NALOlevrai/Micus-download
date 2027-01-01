@@ -1,0 +1,10 @@
+# Slap bass. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Bass
+order = 5
+instrument = 37
+brightness = 1
+movement = 0
+attack = 1
+sustain = 1
+release = 200
+reverb = 0.04

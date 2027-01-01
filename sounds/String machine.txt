@@ -1,0 +1,16 @@
+# String machine. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Pad
+order = 7
+shape = 0.667
+brightness = 0.72
+resonance = 0
+attack = 220
+decay = 500
+sustain = 1
+release = 900
+unison = 0.22
+width = 1
+chorus = 1
+reverb = 0.3
+octave = 1
+volume = 0.45

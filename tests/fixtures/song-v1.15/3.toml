@@ -1,0 +1,268 @@
+version = 3
+undo = []
+redo = []
+
+[ui]
+name = "old"
+view_start = 0.0
+frames_per_pixel = 0.0
+playhead = 0
+looping = false
+export_name = ""
+export_folder = ""
+export_format = ""
+format_picked = false
+track_heights = []
+exports = []
+
+[current]
+rate = 48000
+channels = 2
+
+[current.arp]
+preset = "Gallop"
+mine = ""
+speed = 150
+length = 80
+balance = 20
+
+[[current.tracks]]
+id = 7100002
+name = "one"
+mute = false
+solo = false
+volume_db = 0.0
+pan = 0.0
+blocks = [[0, 7100006, 0, 48000]]
+
+[current.tracks.instrument]
+preset = "Soft piano"
+
+[current.tracks.instrument.sound]
+attack = 3.0
+bend = 0.0
+bloom = 0.0
+brightness = 0.55
+chorus = 0.0
+clarity = 0.0
+decay = 1800.0
+drive = 0.0
+echo = 0.0
+fenv = 0.0
+glide = 0.0
+instrument = 0.0
+loop = 0.0
+metal = 0.12
+movement = 0.35
+noise = 0.0
+octave = 0.0
+pan = 0.0
+pulse = 0.0
+ratio = 3.5
+release = 350.0
+resonance = 0.1
+reverb = 0.15
+root = 60.0
+sample = 0.0
+send = 1.0
+shape = 0.12
+sstart = 0.0
+sub = 0.0
+sustain = 0.0
+tremolo = 0.0
+unison = 0.0
+vibrato = 0.0
+volume = 0.5
+vowel = 0.0
+width = 0.0
+
+[[current.tracks]]
+id = 7100004
+name = "two"
+mute = false
+solo = false
+volume_db = 0.0
+pan = 0.0
+blocks = [[0, 7100008, 0, 139316]]
+
+[current.tracks.instrument]
+preset = "Soft piano"
+
+[current.tracks.instrument.sound]
+attack = 3.0
+bend = 0.0
+bloom = 0.0
+brightness = 0.55
+chorus = 0.0
+clarity = 0.0
+decay = 1800.0
+drive = 0.0
+echo = 0.0
+fenv = 0.0
+glide = 0.0
+instrument = 0.0
+loop = 0.0
+metal = 0.12
+movement = 0.35
+noise = 0.0
+octave = 0.0
+pan = 0.0
+pulse = 0.0
+ratio = 3.5
+release = 350.0
+resonance = 0.1
+reverb = 0.15
+root = 60.0
+sample = 0.0
+send = 1.0
+shape = 0.12
+sstart = 0.0
+sub = 0.0
+sustain = 0.0
+tremolo = 0.0
+unison = 0.0
+vibrato = 0.0
+volume = 0.5
+vowel = 0.0
+width = 0.0
+
+[[current.tracks.fx]]
+block = 0
+dry = 7100007
+dry_start = 0
+dry_len = 48000
+
+[[current.tracks.fx.chain]]
+key = "echo"
+on = true
+values = [40.0]
+
+[current.tracks.fx.mix]
+
+[[sources]]
+id = 7100006
+rate = 48000
+channels = 2
+frames = 48000
+raw = false
+
+[sources.info]
+name = ""
+codec = ""
+lossless = false
+
+[sources.notes]
+notes = [[0, 6000, 60, 90], [9000, 6000, 64, 90], [18000, 6000, 67, 90]]
+
+[sources.notes.sound]
+attack = 3.0
+bend = 0.0
+bloom = 0.0
+brightness = 0.55
+chorus = 0.0
+clarity = 0.0
+decay = 1800.0
+drive = 0.0
+echo = 0.0
+fenv = 0.0
+glide = 0.0
+instrument = 0.0
+loop = 0.0
+metal = 0.12
+movement = 0.35
+noise = 0.0
+octave = 0.0
+pan = 0.0
+pulse = 0.0
+ratio = 3.5
+release = 350.0
+resonance = 0.1
+reverb = 0.15
+root = 60.0
+sample = 0.0
+send = 1.0
+shape = 0.12
+sstart = 0.0
+sub = 0.0
+sustain = 0.0
+tremolo = 0.0
+unison = 0.0
+vibrato = 0.0
+volume = 0.5
+vowel = 0.0
+width = 0.0
+
+[[sources]]
+id = 7100007
+rate = 48000
+channels = 2
+frames = 48000
+raw = false
+
+[sources.info]
+name = ""
+codec = ""
+lossless = false
+
+[sources.notes]
+notes = [[0, 6000, 65, 90], [9000, 6000, 69, 90], [18000, 6000, 72, 90]]
+
+[sources.notes.sound]
+attack = 3.0
+bend = 0.0
+bloom = 0.0
+brightness = 0.55
+chorus = 0.0
+clarity = 0.0
+decay = 1800.0
+drive = 0.0
+echo = 0.0
+fenv = 0.0
+glide = 0.0
+instrument = 0.0
+loop = 0.0
+metal = 0.12
+movement = 0.35
+noise = 0.0
+octave = 0.0
+pan = 0.0
+pulse = 0.0
+ratio = 3.5
+release = 350.0
+resonance = 0.1
+reverb = 0.15
+root = 60.0
+sample = 0.0
+send = 1.0
+shape = 0.12
+sstart = 0.0
+sub = 0.0
+sustain = 0.0
+tremolo = 0.0
+unison = 0.0
+vibrato = 0.0
+volume = 0.5
+vowel = 0.0
+width = 0.0
+
+[[sources]]
+id = 7100008
+rate = 48000
+channels = 2
+frames = 139316
+raw = false
+
+[sources.info]
+name = ""
+codec = ""
+lossless = false
+
+[sources.fx]
+dry = 7100007
+dry_start = 0
+dry_len = 48000
+
+[[sources.fx.chain]]
+key = "echo"
+on = true
+values = [40.0]

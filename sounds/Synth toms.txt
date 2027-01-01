@@ -1,0 +1,13 @@
+# Synth toms. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Drums
+order = 3
+shape = 0.12
+noise = 0.04
+brightness = 0.7
+attack = 1
+decay = 420
+sustain = 0
+release = 350
+bend = 7
+drive = 0.15
+reverb = 0.12

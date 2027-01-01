@@ -1,0 +1,12 @@
+# Tremolo strings. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Strings
+order = 5
+instrument = 45
+brightness = 1
+movement = 0
+attack = 1
+sustain = 1
+release = 900
+reverb = 0.25
+tremolo = 0.9
+volume = 0.53

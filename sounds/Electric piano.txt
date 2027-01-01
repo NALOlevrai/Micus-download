@@ -1,0 +1,14 @@
+# Electric piano. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Keys
+order = 3
+shape = 0.05
+metal = 0.4
+brightness = 0.75
+movement = 0.1
+attack = 2
+decay = 900
+sustain = 0.25
+release = 300
+vibrato = 0.08
+drive = 0.1
+reverb = 0.15

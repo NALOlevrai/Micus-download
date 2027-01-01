@@ -1,0 +1,12 @@
+# Glass pad. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Pad
+order = 2
+shape = 0.15
+metal = 0.55
+brightness = 0.7
+attack = 700
+decay = 1200
+sustain = 0.7
+release = 2000
+echo = 0.2
+reverb = 0.5

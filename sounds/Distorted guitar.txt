@@ -1,0 +1,10 @@
+# Distorted guitar: a recorded instrument (downloaded once). Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Guitar
+order = 4
+instrument = 31
+brightness = 1
+movement = 0
+attack = 1
+sustain = 1
+release = 389
+reverb = 0.1

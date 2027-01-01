@@ -1,0 +1,13 @@
+# Rubber bass. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Bass
+order = 6
+shape = 0
+metal = 0.3
+ratio = 1
+brightness = 0.75
+attack = 1
+decay = 700
+sustain = 0.25
+release = 120
+drive = 0.05
+volume = 0.54

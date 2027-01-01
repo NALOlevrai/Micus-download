@@ -1,0 +1,10 @@
+# Big drums. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Drums
+order = 2
+instrument = 117
+brightness = 1
+movement = 0
+attack = 1
+sustain = 1
+release = 3000
+reverb = 0.3

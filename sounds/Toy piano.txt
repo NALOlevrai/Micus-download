@@ -1,0 +1,13 @@
+# Toy piano. Edit freely: a line you delete takes its default value. Ranges: see any file Micus saved to Mine.
+group = Keys
+order = 8
+shape = 0.2
+metal = 0.35
+ratio = 5
+brightness = 0.72
+attack = 1
+decay = 600
+sustain = 0
+release = 200
+octave = 1
+reverb = 0.12

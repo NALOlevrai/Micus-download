@@ -1,0 +1,2 @@
+// Icon resource 1: Explorer and taskbar icon of the exe; also loaded at runtime for the window.
+1 ICON "assets/micus.ico"
