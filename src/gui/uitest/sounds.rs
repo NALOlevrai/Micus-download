@@ -62,7 +62,7 @@ fn drive_sounds() {
     t.app().status = None;
 
     // 4: results: the previews of the rows on screen load, the long one gets none.
-    t.app().sfx.set_results(results());
+    t.app().set_results(results());
     t.frames(3);
     let ok = t.until(10_000, |a| a.sfx.ready(1) && a.sfx.ready(2));
     t.check(ok, "the waveforms of the visible rows load");
@@ -137,7 +137,7 @@ fn drive_sounds() {
 fn drive_sounds_in_a_blank_song() {
     let mut t = T::new(Setup { name: "sounds-blank", panel: true, ..Default::default() });
     t.app().settings.freesound_key = "test-key".into();
-    t.app().sfx.set_results(results());
+    t.app().set_results(results());
     t.check(t.a().doc.as_ref().is_some_and(|d| d.temp), "the song is blank");
     let ok = t.until(10_000, |a| a.sfx.ready(1));
     t.check(ok, "a preview loads");
@@ -176,7 +176,7 @@ fn drive_sounds_search_as_you_type() {
     t.wait(1000);
     t.check(t.a().sfx.searches == 2, "the pause after Enter fires nothing more");
     // 3: an emptied field starts no request and clears the results.
-    t.app().sfx.set_results(results());
+    t.app().set_results(results());
     t.ctrl(Key::F);
     t.frames(2);
     for _ in 0..4 {
@@ -192,7 +192,7 @@ fn drive_sounds_search_as_you_type() {
 fn drive_sounds_wheel_scrolls_results() {
     let mut t = T::new(Setup { name: "sounds-wheel", panel: true, ..Default::default() });
     t.app().settings.freesound_key = "test-key".into();
-    t.app().sfx.set_results((1..=30).map(|i| hit(i, &format!("Sound {i}"), 600.0)).collect());
+    t.app().set_results((1..=30).map(|i| hit(i, &format!("Sound {i}"), 600.0)).collect());
     t.frames(3);
     let (r1, _) = row(&t, 1);
     t.wheel(r1.center().x, r1.center().y, -5.0, Default::default());

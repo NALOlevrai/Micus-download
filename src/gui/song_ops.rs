@@ -15,6 +15,7 @@ use crate::core::{
 };
 use eframe::egui;
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Instant, SystemTime},
@@ -31,7 +32,17 @@ fn explorer_arg(p: &Path) -> String {
 
 /// A song the app may open by itself: its folder can be written, so its autosave will hold.
 fn usable(song: &Path) -> bool {
-    song.parent().is_some_and(|r| songs::writable(r).is_ok())
+    songs::writable(song).is_ok()
+}
+
+#[cfg(test)]
+#[test]
+fn a_song_is_judged_by_its_own_folder() {
+    // A file in a writable folder: the parent can be written, the "song" cannot.
+    let file = std::env::temp_dir().join("micus-usable-test");
+    std::fs::write(&file, "").unwrap();
+    assert!(!usable(&file) && usable(&std::env::temp_dir()));
+    let _ = std::fs::remove_file(file);
 }
 
 impl App {
@@ -41,9 +52,9 @@ impl App {
     }
 
     /// The old single session (`%LOCALAPPDATA%\Micus\session`) becomes the song "Previous session".
-    pub(super) fn adopt_old_session(&mut self) {
+    pub(super) fn adopt_old_session(&mut self, old: &Path) {
         let Some(root) = &self.songs_root else { return };
-        match songs::adopt_old_session(&sys::session_dir(), root) {
+        match songs::adopt_old_session(old, root) {
             Ok(Some(dir)) => {
                 self.settings.last_song = Some(file_name(&dir));
                 self.save_settings();
@@ -56,13 +67,17 @@ impl App {
         }
     }
 
+    /// The Music songs folder when it can be written, else Micus' own. Chosen before anything is put in it.
+    pub(super) fn choose_songs_folder(&mut self) {
+        if let Some(Err(e)) = self.songs_root.as_deref().map(songs::writable) {
+            self.use_fallback(&e.to_string());
+        }
+    }
+
     /// Opens the song of the last run, else the newest one, else a new blank song. A song that cannot be
     /// read is set aside (kept, never deleted) and the next one is tried.
     pub(super) fn open_last_song(&mut self) {
-        let Some(root) = &self.songs_root else { return };
-        if let Err(e) = songs::writable(root) {
-            self.use_fallback(&e.to_string());
-        }
+        self.choose_songs_folder();
         let Some(root) = self.songs_root.clone() else { return };
         // The last song's name can be in both folders: the one saved last.
         let last = self.settings.last_song.as_ref().and_then(|n| {
@@ -118,6 +133,7 @@ impl App {
             let _ = std::fs::remove_dir(old); // a blank song's empty folder
         }
         self.player.pause();
+        self.sfx.stop();
         self.player.set_project(None, &[]);
         if !doc.temp {
             self.player.set_project(Some(self.hush.heard(&doc.ed)), &[]);
@@ -128,6 +144,7 @@ impl App {
         self.doc = Some(doc);
         self.session = Some(dir.clone());
         self.clip = None; // its sounds belong to the song it was copied in
+        self.drop_phrase(); // so was this
         self.clip_seq = None;
         self.pending_insert = None;
         self.save_failed = false;
@@ -277,7 +294,8 @@ impl App {
             Err(e) => return self.set_status(friendly(&e)),
         };
         let new_name = file_name(&new);
-        if self.settings.last_song.as_deref() == Some(old.as_str()) {
+        // Two folders may hold the same name: only the open song is the one remembered.
+        if open && self.settings.last_song.as_deref() == Some(old.as_str()) {
             self.settings.last_song = Some(new_name.clone());
             self.save_settings();
         }
@@ -305,6 +323,7 @@ impl App {
                 // Cannot read it back: undo the rename so the open song still has its folder.
                 let _ = std::fs::rename(&new, &dir);
                 self.settings.last_song = Some(old);
+                self.save_settings();
                 let e = other.err().unwrap_or_else(|| Error::Msg("The song has no saved index.".into()));
                 log::line(&format!("song: renamed, but can't read it back: {e}"));
                 self.error("Can't rename this song", &e);
@@ -314,6 +333,7 @@ impl App {
 
     /// Sends song folder `dir` to the Recycle Bin. Deleting the open song opens the next one, else a new blank song.
     pub(super) fn delete_song(&mut self, dir: PathBuf) {
+        self.sfx.stop();
         let open = self.session.as_deref() == Some(dir.as_path());
         let next = self.songs.iter().find(|s| s.dir != dir && s.dir.join(session::INDEX).is_file() && usable(&s.dir)).map(|s| s.dir.clone());
         if open {
@@ -374,7 +394,7 @@ impl App {
             if !self.has_sound() {
                 return self.set_status("Nothing to export yet.");
             }
-            self.run_task(&format!("Exporting {name}"), TaskKind::Save { target: dest.clone() }, move |p, ctl| {
+            self.run_task(&format!("Exporting {name}"), TaskKind::Save { target: dest.clone(), part: false }, move |p, ctl| {
                 pack::export(&p, Some(&dir), &dest, ctl)?;
                 Ok(None)
             });
@@ -398,8 +418,10 @@ impl App {
     /// The songs of both folders, newest first.
     fn all_songs(&self, current: Option<&Path>) -> Vec<songs::Song> {
         let folders = [self.songs_root.as_deref(), self.songs_other.as_deref()];
-        let mut all: Vec<songs::Song> = folders.into_iter().flatten().flat_map(|r| songs::list(r, current)).collect();
-        all.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| a.name.cmp(&b.name)));
+        // What is already known of a song is not read again.
+        let known: HashMap<&Path, &songs::Song> = self.songs.iter().map(|s| (s.dir.as_path(), s)).collect();
+        let mut all: Vec<songs::Song> = folders.into_iter().flatten().flat_map(|r| songs::list(r, current, &known)).collect();
+        songs::sort(&mut all);
         all
     }
 
@@ -417,7 +439,7 @@ impl App {
         let mut list = self.all_songs(self.session.as_deref());
         // The open song before its first autosave has no folder yet.
         if let Some(cur) = self.session.clone().filter(|c| !list.iter().any(|s| s.dir == *c)) {
-            list.insert(0, songs::Song { name: file_name(&cur), dir: cur, created: SystemTime::now(), meta: None, missing: 0, exports: Vec::new() });
+            list.insert(0, songs::Song { name: file_name(&cur), dir: cur, worked: SystemTime::now(), lanes: None, meta: None, missing: 0, exports: Vec::new() });
         }
         self.songs = list;
         self.songs_at = Instant::now();

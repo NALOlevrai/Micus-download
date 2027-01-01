@@ -125,24 +125,24 @@ fn drive_a_held_knob_lets_go() {
     t.pointer(c.x, c.y - 60.0, Some(false));
     t.settle();
 
-    // A rail of a header, the same.
+    // The volume bar of a header, the same.
     let p = t.project().clone();
-    let (x, y) = (t.doc().wave.area.left() + 40.0, t.doc().wave.lane_top(&p, 0) + 6.0 + 18.0 + 12.0);
+    let (x, y) = (t.doc().wave.area.left() + 40.0, t.doc().wave.lane_top(&p, 0) + 24.0);
     let was = p.tracks[0].volume_db;
     t.pointer(x, y, Some(true));
-    t.pointer(x + 5.0, y, None);
-    t.check(t.project().tracks[0].volume_db != was, "the volume rail moves");
+    t.pointer(x + 15.0, y, None);
+    t.check(t.project().tracks[0].volume_db != was, "the volume bar moves");
     t.app().queue.push(Action::Undo);
     t.frames(4);
     t.check(t.project().tracks[0].volume_db == was, format!("undone, the button still down: {was} → {}", t.project().tracks[0].volume_db));
-    t.pointer(x + 5.0, y, Some(false));
+    t.pointer(x + 15.0, y, Some(false));
 
     // But a press that selects another track goes on with its own gesture: a header is dragged to another place.
     let names = |t: &T| t.project().tracks.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
     let (first, top) = (names(&t), |t: &T, i: usize| t.doc().wave.lane_top(t.project(), i));
     t.settle();
     select(&mut t, 1);
-    let (x, y0, y1) = (t.doc().wave.area.left() + 60.0, top(&t, 0) + 66.0, top(&t, 2) - 5.0);
+    let (x, y0, y1) = (t.doc().wave.area.left() + 60.0, top(&t, 0) + 80.0, top(&t, 2) - 5.0);
     t.drag(&[(x, y0), (x, y0 + 10.0), (x, y0 + 40.0), (x, y1), (x, y1)]);
     t.check(names(&t) != first, format!("the header moved: {first:?} → {:?}", names(&t)));
     t.finish();
@@ -167,7 +167,7 @@ fn drive_dialog_keys() {
     t.frames(2);
     t.check(t.a().settings_win.is_none(), "the next one closed the window");
 
-    t.check(t.a().blocked(&Action::Effect("denoise")).is_some() && t.a().blocked(&Action::FindSilences).is_some(), "nothing selected: the Effects menu has nothing to act on");
+    t.check(t.a().blocked(&Action::Effect("denoise")).is_some() && t.a().blocked(&Action::FindSilences).is_some(), "nothing selected: no effect has anything to act on");
     t.act(Action::SelectAll);
     t.act(Action::Effect("denoise"));
     t.check(matches!(t.a().dialog, Some(Dialog::Effect { .. })), "the Denoise dialog is open");
@@ -184,23 +184,6 @@ fn drive_dialog_keys() {
     t.tap(Key::Enter, Modifiers::NONE);
     t.frames(2);
     t.check(t.a().dialog.is_none(), "Enter is OK");
-    // Batch: nothing to run, then a file.
-    let out = dir.join("out");
-    let _ = std::fs::remove_dir_all(&out);
-    (t.app().settings.batch.folder, t.app().settings.batch.steps) = (Some(out.clone()), vec!["normalize".into()]);
-    for files in [vec![], vec![tone]] {
-        let some = !files.is_empty();
-        t.act(Action::Batch(files));
-        t.frames(3);
-        t.tap(Key::Enter, Modifiers::NONE);
-        t.frames(2);
-        let states = |a: &crate::gui::App| a.batch.as_ref().and_then(|w| w.states()).map_or(0, |s| s.len());
-        t.check(states(t.a()) == some as usize, format!("Batch, Enter with a file {some}: runs {}", states(t.a())));
-        let over = t.until(30_000, |a| a.batch.as_ref().is_none_or(|w| !w.running()));
-        t.check(over && out.exists() == some, "it is over");
-        t.app().batch = None;
-        t.frames(2);
-    }
     t.finish();
 }
 
@@ -233,7 +216,7 @@ fn drive_audio_alone_shows_no_sound() {
     t.app().setup_shot("multitrack".into());
     t.app().settings.strip_open = false;
     t.settle();
-    t.check(ctl(&t.a().ctx, "name").is_none() && ctl(&t.a().ctx, "star").is_none() && shows(&t, "Effects"), "the effects alone");
+    t.check(ctl(&t.a().ctx, "name").is_none() && ctl(&t.a().ctx, "star").is_none() && shows(&t, "+ Effect"), "the effects alone");
     t.app().settings.strip_open = true;
     t.frames(3);
     t.check(ctl(&t.a().ctx, "name").is_some(), "the keyboard plays it: its sound is there");
@@ -246,10 +229,10 @@ fn drive_play_never_loses_a_click() {
     let dir = test_dir("audit-play");
     let tone = tone_file(&dir, "tone.wav", 20.0, 44_100, false);
     let mut t = T::new(Setup { name: "audit-play", file: Some(tone), ..Default::default() });
-    // On the line of FILE: Play is the second of the four buttons left of the time.
+    // On the line of FILE: Play is the second of the six buttons left of the time.
     let y = texts(&t).iter().rfind(|x| x.0 == "FILE").expect("FILE").1.center().y;
     let time = texts(&t).iter().filter(|x| x.0.len() == 1 && (x.1.center().y - y).abs() < 4.0 && x.1.height() > 20.0).map(|x| x.1.left()).fold(f32::MAX, f32::min);
-    let x = time - 18.0 - crate::gui::ICON_BUTTON * 2.5 - 16.0;
+    let x = time - 18.0 - crate::gui::ICON_BUTTON * 4.5 - 16.0 - 26.0;
     t.note(format!("Play at {x} {y}, the time at {time}"));
     let mut playing = false;
     for (what, slide, frames, counts) in [("a plain click", 0.0, 1, true), ("a slide of 12 px", 12.0, 1, true), ("held for a second", 0.0, 60, true), ("let go beside it", 60.0, 1, false)] {

@@ -166,39 +166,6 @@ fn steps_run_in_list_order_whatever_the_flag_order() {
 }
 
 #[test]
-fn batch_names_never_overwrite_and_go_on_after_a_broken_file() {
-    let (dir, input) = setup("batch");
-    let original = std::fs::read(&input).unwrap();
-    std::fs::write(dir.join("cassé.mp3"), b"not a sound").unwrap();
-    std::fs::copy(&input, dir.join("autre.wav")).unwrap();
-    let d = dir.to_str().unwrap();
-    let out = dir.join("sortie ogg");
-    // A broken file: the others are still written, exit 1, one output path per line.
-    let o = run(&["batch", d, "-o", out.to_str().unwrap(), "--format", "ogg", "--normalize", "-2"]);
-    assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stderr));
-    let lines: Vec<String> = stdout(&o).lines().map(String::from).collect();
-    assert_eq!(lines, [out.join("autre.ogg"), out.join("son à tester.ogg")].map(|p| p.to_str().unwrap().to_string()));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("cassé.mp3: error"));
-    assert!((json_num(&info_json(&out.join("autre.ogg")), "peak_db") + 2.0).abs() < 0.3);
-    // Again into the same folder: _1, nothing replaced.
-    let o = run(&["batch", input.to_str().unwrap(), "-o", out.to_str().unwrap(), "--format", "ogg"]);
-    assert_eq!(o.status.code(), Some(0));
-    assert_eq!(stdout(&o).trim(), out.join("son à tester_1.ogg").to_str().unwrap());
-    // Same folder and format as the input ("same"): the input is never overwritten.
-    let o = run(&["batch", input.to_str().unwrap(), "-o", d, "--mono"]);
-    assert_eq!(o.status.code(), Some(0));
-    assert_eq!(stdout(&o).trim(), dir.join("son à tester_1.wav").to_str().unwrap());
-    assert_eq!(std::fs::read(&input).unwrap(), original);
-    // Bad arguments: a missing input, -o naming a file, nothing to process.
-    assert_eq!(run(&["batch", "nope.wav", "-o", d]).status.code(), Some(2));
-    assert_eq!(run(&["batch", d, "-o", input.to_str().unwrap()]).status.code(), Some(2));
-    std::fs::create_dir(out.join("vide")).unwrap();
-    assert_eq!(run(&["batch", out.join("vide").to_str().unwrap(), "-o", d]).status.code(), Some(2));
-    assert_eq!(run(&["batch", d, "-o", d, "--format", "aiff"]).status.code(), Some(2));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn mix_sums_tracks_at_their_start_and_volume() {
     let (dir, input) = setup("mix");
     let inp = input.to_str().unwrap();

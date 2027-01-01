@@ -1,6 +1,5 @@
-//! Batch and CLI processing: the step list in effect-list order, one file through the ticked
-//! steps, and output names that never overwrite anything. Used by `micus process`/`batch` and the
-//! batch window, so both run exactly the same steps.
+//! `micus process`: the step list in effect-list order and one file through the ticked steps; and what a drop of several
+//! files or a folder holds.
 
 use super::{
     decode, detect, edit,
@@ -13,7 +12,7 @@ use super::{
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 /// One step of the list: a registry effect, or one of the two clean-up finds applied to every
@@ -72,17 +71,13 @@ impl Step {
         !matches!(self, Step::CutSilences)
     }
 
-    /// Fades need a selection: no use on whole files in the batch window.
-    pub fn in_batch_window(self) -> bool {
-        !matches!(self, Step::Effect(e) if e.needs_selection() || e.key() == "filter")
-    }
 }
 
 /// Effect-list order (= processing order), with the two clean-up finds after
 /// noise reduction.
 pub fn all_steps() -> Vec<Step> {
     let mut v = Vec::new();
-    for &e in EFFECTS.iter().filter(|e| e.in_batch()) {
+    for &e in EFFECTS.iter().filter(|e| e.in_place()) {
         v.push(Step::Effect(e));
         if e.key() == "denoise" {
             v.extend([Step::RepairClicks, Step::CutSilences]);
@@ -199,83 +194,13 @@ pub fn list_inputs(paths: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
-/// `<dir>/<stem>.<ext>`, or `<stem>_1.<ext>`, `<stem>_2.<ext>`… when the name exists on disk
-/// (an input included) or was given to an earlier file of this run (`taken`, lowercase: Windows
-/// names ignore case). The name returned is added to `taken`.
-pub fn free_name(dir: &Path, input: &Path, ext: &str, taken: &Mutex<HashSet<String>>) -> PathBuf {
-    let stem = input.file_stem().map_or("sound".into(), |s| s.to_string_lossy().into_owned());
-    let mut taken = taken.lock().unwrap_or_else(|e| e.into_inner());
-    for n in 0.. {
-        let name = if n == 0 { format!("{stem}.{ext}") } else { format!("{stem}_{n}.{ext}") };
-        let path = dir.join(name);
-        if !path.exists() && taken.insert(path.to_string_lossy().to_lowercase()) {
-            return path;
-        }
-    }
-    unreachable!()
-}
-
-/// How one file of a batch went.
-#[derive(Clone, Debug, PartialEq)]
-pub enum FileState {
-    Waiting,
-    Running,
-    Done(PathBuf),
-    Failed(String),
-    /// Cancel was pressed before or while this file ran (nothing written for it).
-    Skipped,
-}
-
-pub struct Batch {
-    pub inputs: Vec<PathBuf>,
-    pub out_dir: PathBuf,
-    /// Encoder key (`mp3`, `ogg`, `wav`, `flac`); `None` = same as input (the export rule's format).
-    pub format: Option<&'static str>,
-    pub plan: Plan,
-    pub ffmpeg: Option<PathBuf>,
-}
-
-impl Batch {
-    /// Runs every file in turn; a failing file does not stop the rest. `states[i]` follows file `i`,
-    /// the task progress follows the running file. Returns once all ran or Cancel was pressed.
-    pub fn run(&self, states: &Mutex<Vec<FileState>>, ctl: &TaskCtl) -> Result<()> {
-        std::fs::create_dir_all(&self.out_dir).map_err(|e| Error::Msg(format!("Cannot create {}: {e}", self.out_dir.display())))?;
-        let taken = Mutex::new(HashSet::new());
-        let set = |i: usize, s: FileState| states.lock().unwrap_or_else(|e| e.into_inner())[i] = s;
-        for (i, input) in self.inputs.iter().enumerate() {
-            if ctl.is_cancelled() {
-                set(i, FileState::Skipped);
-                continue;
-            }
-            set(i, FileState::Running);
-            let out = |p: &Project| Ok(free_name(&self.out_dir, input, self.format.unwrap_or_else(|| export::default_format(p)), &taken));
-            let r = process_file(input, out, &self.plan, self.ffmpeg.as_deref(), ctl);
-            set(i, match r {
-                Ok(out) => FileState::Done(out),
-                Err(Error::Cancelled) => FileState::Skipped,
-                Err(e) => {
-                    super::log::line(&format!("batch: {}: {e}", input.display()));
-                    FileState::Failed(e.to_string())
-                }
-            });
-        }
-        ctl.set_part(0, 1);
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{encode, model::{Source, SourceInfo}};
+    use crate::core::{model::{Source, SourceInfo}};
 
     fn tone(rate: u32, secs: f32, amp: f32) -> Vec<f32> {
         (0..(rate as f32 * secs) as usize).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * amp).collect()
-    }
-
-    fn write_wav(path: &Path, data: Vec<Vec<f32>>) {
-        let p = Project::from_source(Arc::new(Source::new(8000, data, SourceInfo::default())));
-        encode::export(&p, 0..p.len(), encode::find("wav").unwrap(), &export::encode_opts(&p), path, &TaskCtl::default()).unwrap();
     }
 
     fn step(key: &str) -> Step {
@@ -287,7 +212,6 @@ mod tests {
         let keys: Vec<_> = all_steps().iter().map(|s| s.key()).collect();
         let at = |k| keys.iter().position(|x| *x == k).unwrap();
         assert!(at("mono") < at("denoise") && at("denoise") < at("repair-clicks") && at("repair-clicks") < at("cut-silences") && at("cut-silences") < at("pitch"));
-        assert!(all_steps().iter().filter(|s| !s.in_batch_window()).all(|s| s.key().starts_with("fade") || s.key() == "filter"));
     }
 
     #[test]
@@ -311,43 +235,5 @@ mod tests {
         let out = plan.run(p, &TaskCtl::default(), 0, 1).unwrap();
         let secs = out.len() as f64 / 8000.0;
         assert!((secs - 1.7).abs() < 0.1, "{secs} s");
-    }
-
-    #[test]
-    fn names_never_overwrite() {
-        let dir = crate::core::sys::test_root().join("micus-test-batch names é");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let input = dir.join("voix.wav");
-        std::fs::write(&input, b"x").unwrap();
-        let taken = Mutex::new(HashSet::new());
-        // Same folder and format as the input: never the input itself.
-        assert_eq!(free_name(&dir, &input, "wav", &taken), dir.join("voix_1.wav"));
-        // A name given earlier in the run counts as taken, even before it is written.
-        assert_eq!(free_name(&dir, &dir.join("VOIX.mp3"), "wav", &taken), dir.join("VOIX_2.wav"));
-        assert_eq!(free_name(&dir, &input, "ogg", &taken), dir.join("voix.ogg"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_broken_file_does_not_stop_the_batch() {
-        let dir = crate::core::sys::test_root().join("micus-test-batch run é");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        write_wav(&dir.join("a.wav"), vec![tone(8000, 0.5, 0.3)]);
-        std::fs::write(dir.join("b broken.mp3"), b"not a sound").unwrap();
-        write_wav(&dir.join("c.wav"), vec![tone(8000, 0.5, 0.3), tone(8000, 0.5, 0.3)]);
-        std::fs::write(dir.join("notes.txt"), b"skip me").unwrap();
-        let inputs = list_inputs(std::slice::from_ref(&dir));
-        assert_eq!(inputs.len(), 3);
-        let out_dir = dir.join("out");
-        let b = Batch { inputs, out_dir: out_dir.clone(), format: None, plan: Plan::new(0.0, 0.0, vec![(step("mono"), vec![])]).unwrap(), ffmpeg: None };
-        let states = Mutex::new(vec![FileState::Waiting; 3]);
-        b.run(&states, &TaskCtl::default()).unwrap();
-        let s = states.into_inner().unwrap();
-        assert_eq!(s[0], FileState::Done(out_dir.join("a.wav")));
-        assert!(matches!(&s[1], FileState::Failed(_)), "{s:?}");
-        assert_eq!(s[2], FileState::Done(out_dir.join("c.wav")));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

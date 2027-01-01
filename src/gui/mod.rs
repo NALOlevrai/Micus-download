@@ -3,10 +3,10 @@
 
 mod audio;
 mod bank_ui;
-mod batch_win;
 mod bubble;
 #[cfg(feature = "dev")]
 mod dev;
+mod dragout;
 mod dropzone;
 #[cfg(feature = "dev")]
 mod drive;
@@ -15,17 +15,22 @@ mod fx_rows;
 mod hush;
 mod inputs;
 mod instruments;
+mod keep;
 mod keys;
 pub(crate) mod lat;
 mod link_win;
+mod menus;
 mod live;
 mod monitor;
 mod note_rec;
+#[cfg(feature = "dev")]
+mod dev_script;
 mod player;
 mod recorder;
 mod settings_win;
 mod song_ops;
 mod sample_drop;
+mod search;
 mod sound_panel;
 pub(crate) mod songs_panel;
 mod sfx;
@@ -205,7 +210,10 @@ enum Action {
     OpenPath(PathBuf),
     /// Ctrl+V with a web link, or a link dropped from the browser.
     ImportLink(String),
+    /// The whole song, to the file named in the bottom bar.
     Save,
+    /// The time range or the blocks selected, to that file.
+    SaveSelection,
     PickFolder,
     PlayPause,
     Stop,
@@ -231,14 +239,19 @@ enum Action {
     /// Delete the selected silences / repair the selected clicks.
     ApplyFind,
     Settings,
-    /// Opens the batch window (or adds to it) with these files or folders.
-    Batch(Vec<PathBuf>),
     /// Settings, Tools tab: pick another ffmpeg.exe.
     BrowseFfmpeg,
     /// The list of sounds: choose the file the selected track's sound plays.
     ChooseSample,
     About,
-    Exit,
+    /// Right-click menus: a new empty track at this index, a copy of this track, this track gone.
+    AddTrack(usize),
+    DuplicateTrack(usize),
+    DeleteTrack(usize),
+    /// A block whose file is missing is taken out (track, block).
+    RemoveBlock(usize, usize),
+    /// The songs panel: type this song's new name.
+    StartRename(PathBuf),
     OpenLog,
     /// A new blank song (Ctrl+N).
     NewSong,
@@ -251,7 +264,7 @@ enum Action {
     ShowInFolder(PathBuf),
     /// Pick again the file of the missing source with this id.
     Locate(u64),
-    /// Ctrl+F: the Sons tab with its search field ready.
+    /// Ctrl+F: the search field ready.
     SearchSounds,
     /// The Sons tab without a key: Settings, API keys.
     KeysSettings,
@@ -264,6 +277,7 @@ impl Action {
             "new_song" => NewSong,
             "open" => Open,
             "save" => Save,
+            "save_selection" => SaveSelection,
             "play_pause" => PlayPause,
             "escape" => Escape,
             "cut" => Cut,
@@ -295,6 +309,7 @@ impl Action {
                 NewSong => "new_song",
                 Open => "open",
                 Save => "save",
+                SaveSelection => "save_selection",
                 PlayPause => "play_pause",
                 Escape => "escape",
                 Cut => "cut",
@@ -331,19 +346,74 @@ enum Dialog {
     /// The tools prompt; `then` runs once they are downloaded.
     Tools { missing: Vec<Tool>, then: Then },
     Notice { title: String, msg: String },
-    /// Close was asked while a Save or batch runs.
+    /// Close was asked while a file is being written.
     StopSaving,
     /// Close was asked and the song could not be written.
     AutosaveFailed,
 }
 
+/// Files going into the song (see `App::insert_at`): kept whole, to run again once ffmpeg is there.
+#[derive(Clone)]
+struct Insert {
+    paths: Vec<PathBuf>,
+    into: Option<u64>,
+    at: u64,
+    name: Option<String>,
+    level: bool,
+}
+
+/// The buttons of an empty song.
+#[derive(Clone, Copy)]
+enum Start {
+    Record,
+    Play,
+    Open,
+}
+
+/// The three ways to start, in the middle of the empty timeline; they go as soon as the song has a track.
+fn empty_buttons(ui: &mut Ui, area: egui::Rect) -> Option<Start> {
+    let size = egui::vec2(((area.width() - 64.0) / 3.0).min(176.0), 104.0);
+    let mut clicked = None;
+    let buttons = [(Start::Record, "Record"), (Start::Play, "Play an instrument"), (Start::Open, "Open a sound")];
+    for (i, (start, label)) in buttons.into_iter().enumerate() {
+        let r = egui::Rect::from_center_size(area.center() + egui::vec2((i as f32 - 1.0) * (size.x + 16.0), 0.0), size);
+        let resp = ui.interact(r, ui.make_persistent_id(("start", i)), egui::Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        let p = ui.painter();
+        p.rect(r, theme::RADIUS, if resp.hovered() { theme::BUTTON_HOVER } else { theme::BUTTON }, egui::Stroke::new(1.0, theme::BORDER_STRONG), egui::StrokeKind::Inside);
+        let (c, s) = (r.center() - egui::vec2(0.0, 16.0), egui::Stroke::new(2.0, theme::TEXT));
+        match start {
+            Start::Record => {
+                p.circle_filled(c, 11.0, theme::CLIP);
+            }
+            // Three piano keys.
+            Start::Play => {
+                let keys = egui::Rect::from_center_size(c, egui::vec2(30.0, 24.0));
+                p.rect_stroke(keys, 2, s, egui::StrokeKind::Middle);
+                for x in [keys.left() + 10.0, keys.right() - 10.0] {
+                    p.vline(x, keys.center().y..=keys.bottom(), s);
+                    p.rect_filled(egui::Rect::from_center_size(egui::pos2(x, keys.top() + 7.0), egui::vec2(6.0, 14.0)), 0, theme::TEXT);
+                }
+            }
+            // A folder.
+            Start::Open => {
+                let o = |x: f32, y: f32| c + egui::vec2(x, y);
+                p.add(egui::Shape::closed_line(vec![o(-15.0, -11.0), o(-4.0, -11.0), o(0.0, -6.0), o(15.0, -6.0), o(15.0, 11.0), o(-15.0, 11.0)], s));
+            }
+        }
+        p.text(r.center() + egui::vec2(0.0, 28.0), egui::Align2::CENTER_CENTER, label, theme::semibold(13.0), theme::TEXT);
+        if resp.clicked() {
+            clicked = Some(start);
+        }
+    }
+    clicked
+}
+
 /// What continues after the tools are downloaded.
 enum Then {
     Open(PathBuf),
-    Insert(PathBuf),
+    Insert(Insert),
     Link(String),
-    /// The batch window's Run.
-    Batch,
     /// Settings, Tools tab.
     Nothing,
     /// A job that only says this when it is done (a song exported from the panel).
@@ -353,8 +423,11 @@ enum Then {
 enum TaskKind {
     Edit,
     /// A file going in at the playhead: a video asks for ffmpeg if it is missing.
-    Insert(PathBuf),
-    Save { target: PathBuf },
+    Insert(Insert),
+    /// `part`: only the selection.
+    Save { target: PathBuf, part: bool },
+    /// The song rendering to be dragged out.
+    Drag { file: PathBuf },
     /// A finished take going into the project: its files go once the session has it.
     Take(Take),
     /// A finished take of notes: its recovery file goes once the session has it.
@@ -375,10 +448,10 @@ struct ExportBar {
     /// The user chose the format: it no longer follows the sources.
     picked: bool,
     menu_open: bool,
-    /// Targets the user agreed to replace this session.
-    confirmed: HashSet<PathBuf>,
-    /// SAVE was clicked onto this existing file: the button reads REPLACE until it changes.
-    armed: Option<PathBuf>,
+    /// Targets the user agreed to replace this session, with what went in (the whole song or a selection): the other one asks again.
+    confirmed: HashSet<(PathBuf, bool)>,
+    /// A save was asked onto this existing file: REPLACE shows until the name changes. `true`: it saves the selection.
+    armed: Option<(PathBuf, bool)>,
 }
 
 impl ExportBar {
@@ -403,6 +476,8 @@ struct Doc {
     find: Option<find::Find>,
     /// Files this song was exported to, oldest first (the songs panel lists the ones still there).
     exports: Vec<PathBuf>,
+    /// The last export that holds the whole song as a sound (listening to it from the list plays that file).
+    whole_export: Option<PathBuf>,
 }
 
 impl Doc {
@@ -425,7 +500,7 @@ impl Doc {
             confirmed: HashSet::new(),
             armed: None,
         };
-        Doc { ed: Editor::new(project, session), name, wave: Wave::new(View::default()), export, play_origin: 0, play_sel: None, looping: false, task: None, temp: false, find: None, exports: Vec::new() }
+        Doc { ed: Editor::new(project, session), name, wave: Wave::new(View::default()), export, play_origin: 0, play_sel: None, looping: false, task: None, temp: false, find: None, exports: Vec::new(), whole_export: None }
     }
 
     /// A restored song (its audio is still loading). `song` is its name: the default file name to save under.
@@ -439,7 +514,7 @@ impl Doc {
         wave.zone = ui.zone.map(|[a, b]| a..b).filter(|r| !r.is_empty());
         wave.track = ui.track.unwrap_or(0);
         wave.heights = ui.track_heights.into_iter().collect();
-        Doc { ed, name: song.to_string(), wave, export, play_origin: ui.playhead, play_sel: None, looping: ui.looping, task: None, temp: false, find: None, exports: ui.exports }
+        Doc { ed, name: song.to_string(), wave, export, play_origin: ui.playhead, play_sel: None, looping: ui.looping, task: None, temp: false, find: None, exports: ui.exports, whole_export: ui.whole_export }
     }
 
     /// What the session keeps besides the audio.
@@ -457,6 +532,7 @@ impl Doc {
                 h.sort_by_key(|x| x.0);
                 h
             },
+            whole_export: self.whole_export.clone(),
             export_name: self.export.name.clone(),
             export_folder: self.export.folder.clone(),
             export_format: self.export.format.to_string(),
@@ -480,6 +556,8 @@ struct App {
     /// Finished (or recovered) takes waiting to be added, oldest first.
     takes: Vec<Take>,
     note_takes: Vec<crate::core::instrument::take::Finished>,
+    /// What was played without recording (`keep`).
+    phrase: keep::Phrase,
     /// Folder of the open song, where it is autosaved (`None` in perf runs).
     session: Option<PathBuf>,
     /// The folder holding every song (`None` in perf runs).
@@ -503,6 +581,7 @@ struct App {
     restoring: bool,
     /// A file given on the command line while a session is restoring: inserted once it has loaded.
     pending_insert: Option<PathBuf>,
+    /// The other files of a drop on a blank song: they follow the first one into its track once it is open.
     /// (editor version, UI state) last written to the session, and when the next write is due.
     saved: Option<SaveState>,
     /// The session write running on its own thread, and the state it saves.
@@ -518,8 +597,11 @@ struct App {
     settings_win: Option<SettingsWin>,
     /// The Sons tab: Freesound results, previews, the kept sound being added.
     sfx: sfx::Sfx,
+    /// The one search field.
+    search: search::SearchState,
     link: Option<LinkWin>,
-    batch: Option<batch_win::BatchWin>,
+    /// The song rendered for a drag out of the window, and its path once the drag is to start.
+    drag_out: dragout::DragOut,
     /// Downloading ffmpeg / yt-dlp, then what continues.
     tools_task: Option<(Task<()>, Then, Instant)>,
     /// The recorded instruments: their download and what the song needs.
@@ -652,6 +734,7 @@ impl App {
             takes: Vec::new(),
             note_rec: None,
             note_takes: Vec::new(),
+            phrase: Default::default(),
             session: None,
             songs_root,
             songs_other,
@@ -674,8 +757,9 @@ impl App {
             dialog: None,
             settings_win: None,
             sfx: sfx::Sfx::new(sfx_player),
+            search: Default::default(),
             link: None,
-            batch: None,
+            drag_out: Default::default(),
             tools_task: None,
             bank: Default::default(),
             hush: Default::default(),
@@ -695,8 +779,10 @@ impl App {
             // The last song comes back as it was (the old single session first becomes a song); a sound
             // given too is inserted into it, a .micus file is opened as a new song.
             Mode::Normal => {
-                app.adopt_old_session();
+                app.choose_songs_folder();
+                app.adopt_old_session(&sys::session_dir());
                 app.open_last_song();
+                dragout::clean();
                 match file {
                     Some(f) if is_pack(&f) => app.import_pack(f),
                     Some(f) if app.has_sound() => app.pending_insert = Some(f),
@@ -754,30 +840,33 @@ impl App {
     fn blocked(&self, a: &Action) -> Option<&'static str> {
         use Action::*;
         if self.recording() {
-            return if matches!(a, Record | PlayPause | About | Exit | OpenLog | ShowInFolder(_)) { None } else { Some("Stop the recording first") };
+            return if matches!(a, Record | PlayPause | About | OpenLog | ShowInFolder(_)) { None } else { Some("Stop the recording first") };
         }
-        if matches!(a, Settings | KeysSettings | SearchSounds | Batch(_) | BrowseFfmpeg | About | Exit | OpenLog | ShowInFolder(_)) {
+        if matches!(a, Settings | KeysSettings | SearchSounds | BrowseFfmpeg | About | OpenLog | ShowInFolder(_)) {
             return None;
         }
         if self.busy() && !matches!(a, Copy | PlayPause | Stop | Loop | Escape | SelectAll) {
             return Some("Wait for the current task to finish");
         }
-        if matches!(a, NewSong | SwitchSong(_) | RenameSong(..) | DeleteSong(_) | ExportPack(_)) {
-            return self.doc.as_ref().is_some_and(|d| d.find.is_some()).then_some("Click Done first");
+        if matches!(a, NewSong | SwitchSong(_) | StartRename(_) | RenameSong(..) | DeleteSong(_) | ExportPack(_)) {
+            let blank = matches!(a, ExportPack(dir) if self.session.as_ref() == Some(dir) && !self.has_sound());
+            return self.doc.as_ref().is_some_and(|d| d.find.is_some()).then_some("Click Done first").or(blank.then_some("Nothing to export yet"));
         }
         // A blank song (a stand-in with no sound yet) offers what a closed editor did.
         let Some(d) = self.doc.as_ref().filter(|d| !d.temp) else {
-            return if matches!(a, Open | OpenPath(_) | ImportLink(_) | Record) { None } else { Some("Open a sound first") };
+            return if matches!(a, Open | OpenPath(_) | ImportLink(_) | Record | AddTrack(_)) { None } else { Some("Open a sound first") };
         };
         if let Some(f) = &d.find {
             return match a {
                 PlayPause | Stop | Loop | Escape | Save | PickFolder => None,
+                SaveSelection => Some("Click Done first"),
                 ApplyFind | Delete if f.kind == find::Kind::Silences || *a == ApplyFind => (f.task.is_some() || f.selected().is_empty()).then_some("Nothing selected"),
                 _ => Some("Click Done first"),
             };
         }
         let none = d.wave.sel.is_empty();
         match a {
+            SaveSelection if d.wave.play_range().is_none() => Some("Select something first"),
             ApplyFind => Some("Find silences or clicks first"),
             Cut | Copy | Trim | Effect(_) | FindSilences | FindClicks if none => Some("Select some audio first"),
             Copy if !d.ed.project().is_loaded() => Some("Wait for the current task to finish"),
@@ -800,7 +889,9 @@ impl App {
         {
             let (_, what, _) = self.opening.take().unwrap();
             match (r, what) {
-                (Ok(source), Opening::File(path)) => self.opened(source, Some(path)),
+                (Ok(source), Opening::File(path)) => {
+                    self.opened(source, Some(path));
+                }
                 (Ok(source), Opening::Take(take)) => {
                     self.opened(source, None);
                     self.autosave(true);
@@ -827,10 +918,8 @@ impl App {
             match r {
                 Ok(()) => match then {
                     Then::Open(p) => self.open_now(p),
-                    Then::Insert(p) if self.has_sound() => self.insert_file(p, None),
-                    Then::Insert(p) => self.open_now(p),
+                    Then::Insert(files) => self.insert_at(files),
                     Then::Link(url) => self.queue.push(Action::ImportLink(url)),
-                    Then::Batch => self.start_batch(),
                     Then::Nothing => {}
                     Then::Status(msg) => self.set_status(msg),
                 },
@@ -855,6 +944,7 @@ impl App {
         }
         self.add_takes();
         self.add_note_takes();
+        self.watch_phrase();
         let Some(d) = &mut self.doc else { return };
         let tracks_before: Vec<u64> = d.ed.project().tracks.iter().map(|t| t.id).collect();
         let Some(r) = d.ed.poll() else { return };
@@ -882,8 +972,22 @@ impl App {
                 self.error("Can't add the recording", &e);
                 self.after_edit(&[]);
             }
-            (Ok(_), Some(TaskKind::Save { target })) => {
-                d.export.confirmed.insert(target.clone());
+            (Ok(changes), Some(TaskKind::Insert(_))) => {
+                // Files dropped on a blank song: they are the song now, and one undo takes them all back.
+                if std::mem::take(&mut d.temp) {
+                    self.saved = None;
+                    self.songs_dirty = true;
+                }
+                self.after_edit(&changes);
+            }
+            (Ok(_), Some(TaskKind::Save { target, part })) => {
+                if !part && target.extension().is_none_or(|e| e != "micus") {
+                    d.whole_export = Some(target.clone());
+                } else if d.whole_export.as_ref() == Some(&target) {
+                    d.whole_export = None;
+                }
+                d.export.confirmed.retain(|(t, _)| *t != target);
+                d.export.confirmed.insert((target.clone(), part));
                 d.exports.retain(|e| *e != target);
                 d.exports.push(target.clone());
                 self.songs_dirty = true;
@@ -896,8 +1000,11 @@ impl App {
                 };
                 self.set_status(msg);
             }
-            (Err(e), Some(TaskKind::Insert(path))) => {
-                if !self.ask_tools(&e, &path, Then::Insert(path.clone())) {
+            (Ok(_), Some(TaskKind::Drag { file })) => self.drag_rendered(file),
+            (Err(e), Some(TaskKind::Drag { .. })) => self.error("Can't prepare the song", &e),
+            (Err(e), Some(TaskKind::Insert(files))) => {
+                let path = files.paths.iter().find(|p| decode::wants_ffmpeg(p)).unwrap_or(&files.paths[0]).clone();
+                if !self.ask_tools(&e, &path, Then::Insert(files)) {
                     self.error("Can't add this file", &e);
                 }
                 self.after_edit(&[]);
@@ -1230,7 +1337,8 @@ impl App {
             Open => self.open_or_ask(None, frame),
             OpenPath(p) => self.open_or_ask(Some(p), frame),
             ImportLink(url) => self.import_link(url),
-            Save => self.save(),
+            Save => self.save(false),
+            SaveSelection => self.save(true),
             PickFolder => {
                 let Some(d) = &mut self.doc else { return };
                 if let Some(dir) = rfd::FileDialog::new().set_directory(&d.export.folder).set_parent(frame).pick_folder() {
@@ -1341,11 +1449,7 @@ impl App {
             }
             Settings => self.settings_win = Some(SettingsWin::new(Tab::Shortcuts, &self.settings)),
             KeysSettings => self.settings_win = Some(SettingsWin::new(Tab::Keys, &self.settings)),
-            SearchSounds => self.show_sounds(),
-            Batch(paths) => match &mut self.batch {
-                Some(b) => b.add(&paths),
-                None => self.batch = Some(batch_win::BatchWin::new(&paths, &self.settings)),
-            },
+            SearchSounds => self.show_search(),
             ChooseSample => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("Sound and video", &decode::sound_and_video()).add_filter("All files", &["*"]).set_parent(frame).pick_file() {
                     self.file_to_sample(p);
@@ -1361,7 +1465,17 @@ impl App {
                 }
             }
             About => self.dialog = Some(Dialog::About { notices: false }),
-            Exit => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            AddTrack(at) => self.track_event(TrackEvent::Add(at)),
+            DuplicateTrack(i) => self.track_event(TrackEvent::Duplicate(i)),
+            DeleteTrack(i) => self.track_event(TrackEvent::Delete(i)),
+            RemoveBlock(track, idx) => {
+                let Some(d) = &self.doc else { return };
+                if let Some(b) = d.ed.project().tracks.get(track).and_then(|t| t.blocks.get(idx)) {
+                    let e = edit::remove_spans(d.ed.project(), &[(track, b.offset..b.end())]);
+                    self.apply(e);
+                }
+            }
+            StartRename(dir) => self.rename = Some(songs_panel::Rename { text: file_name(&dir), dir, fresh: true }),
             OpenLog => {
                 let _ = std::process::Command::new("explorer.exe").arg(sys::app_dir()).spawn();
             }
@@ -1443,6 +1557,7 @@ impl App {
     }
 
     fn play_from(&mut self, from: u64) {
+        self.sfx.stop(); // never two sounds, not even for one frame
         if self.song_opens() {
             self.play_wait = true;
             return self.set_status("Opening the song.");
@@ -1523,7 +1638,7 @@ impl App {
         }
     }
 
-    /// An Effects menu command: it goes on the chain of the selected blocks, made in the background.
+    /// An effect command: it goes on the chain of the selected blocks, made in the background.
     fn run_effect(&mut self, effect: &'static dyn Effect, values: Vec<f32>) {
         let Some(d) = &self.doc else { return };
         let p = d.ed.project();
@@ -1598,6 +1713,16 @@ impl App {
                 }
             }
             Act::RenameEnd => d.ed.end_tweak(),
+            Act::SplitAt(at) => {
+                if let Some(e) = edit::split_at(p, &[track], at) {
+                    self.apply(e);
+                }
+                close = true;
+            }
+            Act::Cmd(id) => {
+                self.queue.extend(Action::from_id(&id));
+                close = true;
+            }
             Act::Duplicate => {
                 if let Some((e, landed)) = edit::move_blocks(p, picks, span.end as i64 - span.start as i64, true) {
                     self.apply(e);
@@ -1714,8 +1839,8 @@ impl App {
             tweak => {
                 let one_step = !matches!(tweak, TrackEvent::Volume(..) | TrackEvent::Pan(..));
                 let set = move |p: &mut Project| match tweak {
-                    TrackEvent::Mute(i) => p.tracks[i].mute = !p.tracks[i].mute,
-                    TrackEvent::Solo(i) => p.tracks[i].solo = !p.tracks[i].solo,
+                    TrackEvent::Speaker(i) => p.click_speaker(i),
+                    TrackEvent::Alone(i) => p.hold_speaker(i),
                     TrackEvent::Volume(i, db) => p.tracks[i].volume_db = db,
                     TrackEvent::Pan(i, v) => p.tracks[i].pan = v,
                     TrackEvent::Rename(i, name) => p.tracks[i].name = name,
@@ -1742,69 +1867,78 @@ impl App {
 
     /// Adds a file where we are into track `into`, or as a new track (`None`, or that track is gone); one undo step.
     fn insert_file(&mut self, path: PathBuf, into: Option<u64>) {
-        self.insert_at(path, into, self.here(), None, false);
+        self.insert_at(Insert { paths: vec![path], into, at: self.here(), name: None, level: false });
     }
 
-    /// `insert_file` at frame `at`, the block's track named `name` (the file's name by default).
-    fn insert_at(&mut self, path: PathBuf, into: Option<u64>, at: u64, name: Option<String>, level: bool) {
+    /// `insert_file` at frame `at`, the block's track named `name` (the first file's name by default); several files go one
+    /// after the other into that one track.
+    fn insert_at(&mut self, files: Insert) {
+        let Insert { paths, into, at, name, level } = files.clone();
+        let Some(first) = paths.first() else { return };
         if name.is_none() {
-            self.settings.add_recent(&path);
+            paths.iter().rev().for_each(|p| self.settings.add_recent(p));
             self.save_settings();
         }
-        let (p2, ffmpeg) = (path.clone(), self.ffmpeg());
-        self.run_task(&format!("Adding {}", file_name(&path)), TaskKind::Insert(path), move |p, ctl| {
-            // The bar fills in three steps (reading the file, fitting it in, the session copy `Editor::spawn` writes after this job), never back to 0.
-            ctl.set_part(0, 3);
-            let src = decode::open(&p2, ffmpeg.as_deref(), ctl)?;
-            let src = if level { crate::core::freesound::level(src) } else { src };
-            ctl.set_part(1, 3);
-            let name = name.unwrap_or_else(|| p2.file_stem().map_or_else(|| src.info.name.clone(), |s| s.to_string_lossy().into_owned()));
-            let clip = Clip::from_source(Arc::new(src));
-            let edit = match into.and_then(|id| p.track_index(id)) {
+        let ffmpeg = self.ffmpeg();
+        let label = if paths.len() == 1 { format!("Adding {}", file_name(first)) } else { format!("Adding {} files", paths.len()) };
+        self.run_task(&label, TaskKind::Insert(files), move |mut p, ctl| {
+            // The bar fills in steps (each file, then the session copy `Editor::spawn` writes after this job), never back to 0.
+            let n = paths.len();
+            let name = name.or_else(|| paths[0].file_stem().map(|s| s.to_string_lossy().into_owned()));
+            let mut clips = Vec::with_capacity(n);
+            for (i, path) in paths.iter().enumerate() {
+                ctl.set_part(i, n + 2);
+                let src = decode::open(path, ffmpeg.as_deref(), ctl)?;
+                let src = if level { crate::core::freesound::level(src) } else { src };
+                clips.push(Clip::from_source(Arc::new(src)));
+            }
+            ctl.set_part(n, n + 2);
+            let Some(clip) = edit::chain(clips, ctl)? else { return Ok(None) };
+            // A song with no track yet takes the files' rate and channels, as opening them would.
+            if p.tracks.is_empty() {
+                (p.sample_rate, p.channels) = (clip.rate, clip.channels);
+            }
+            let name = name.unwrap_or_else(|| clip.blocks[0].source.info.name.clone());
+            Ok(Some(match into.and_then(|id| p.track_index(id)) {
                 Some(t) => edit::insert(&p, t, at, &clip, ctl)?,
                 None => edit::insert_as_track(&p, at, &clip, &name, ctl)?,
-            };
-            ctl.set_part(2, 3);
-            Ok(Some(edit))
+            }))
         });
     }
 
-    fn save(&mut self) {
+    /// The one save: the whole song, or (`part`) the selection, to the file named in the bottom bar.
+    fn save(&mut self, part: bool) {
         let Some(d) = &mut self.doc else { return };
-        let name = d.export.name.trim();
-        let bad = |c: char| "<>:\"/\\|?*".contains(c) || c.is_control();
-        if name.is_empty() || name.chars().any(bad) || name.ends_with('.') {
-            let msg = if name.is_empty() { "Type a file name first.".to_string() } else { "A file name can't contain < > : \" / \\ | ? * or end with a dot.".to_string() };
+        if let Err(msg) = check_name(&d.export.name) {
             self.dialog = Some(Dialog::Error { title: "Can't save".into(), msg });
             return;
         }
+        let name = d.export.name.trim();
         let mut target = d.export.target();
         if d.ed.check_target(&target).is_err() {
             // The default name is the original's: never overwrite it, save next to it as "<name>_1".
             d.export.name = export::free_variant(&d.export.folder, name, d.export.format);
             target = d.export.target();
         }
-        let Some(d) = &mut self.doc else { return };
         // An existing file: the first click arms REPLACE, the second one overwrites.
-        if target.exists() && !d.export.confirmed.contains(&target) && d.export.armed.as_ref() != Some(&target) {
+        let asked = (target.clone(), part);
+        if target.exists() && !d.export.confirmed.contains(&asked) && d.export.armed.as_ref() != Some(&asked) {
             let other = self.songs.iter().find(|s| Some(&s.dir) != self.session.as_ref() && s.meta.as_ref().is_some_and(|m| export::is_one_of(&m.files, &target))).map(|s| s.name.clone());
-            d.export.armed = Some(target);
+            d.export.armed = Some(asked);
             if let Some(name) = other {
                 self.set_status(format!("The song {name} plays from this file: replacing it breaks that song."));
             }
             return;
         }
         d.export.armed = None;
-        self.start_save(target);
-    }
-
-    fn start_save(&mut self, target: PathBuf) {
-        let Some(d) = &self.doc else { return };
-        let range = d.wave.range().unwrap_or(0..d.len());
+        let range = match d.wave.play_range().filter(|_| part) {
+            Some(r) => r,
+            None => 0..d.len(),
+        };
         let enc = encode::find(d.export.format).expect("format from the registry");
         let opts = export::encode_opts(d.ed.project());
         let t = target.clone();
-        self.run_task("Saving", TaskKind::Save { target }, move |p, ctl| {
+        self.run_task("Saving", TaskKind::Save { target, part }, move |p, ctl| {
             encode::export(&p, range, enc, &opts, &t, ctl)?;
             Ok(None)
         });
@@ -1835,7 +1969,7 @@ impl App {
     fn handle_drops(&mut self) {
         // A link dragged from a browser: the same as Ctrl+V on one (same guards as a file drop).
         if let Some(url) = dropzone::take_link() {
-            let modal = self.dialog.is_some() || self.settings_win.is_some() || self.link.is_some() || self.batch.is_some();
+            let modal = self.dialog.is_some() || self.settings_win.is_some() || self.link.is_some();
             if !(self.recording() || modal) {
                 if self.busy() {
                     self.set_status("Wait for the current task to finish.");
@@ -1844,45 +1978,84 @@ impl App {
                 }
             }
         }
-        let dropped: Vec<PathBuf> = self.ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        // A song dragged out and let go on Micus itself is not a file to add.
+        let dropped: Vec<PathBuf> = self.ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.starts_with(dragout::dir())).collect());
         if dropped.is_empty() && !self.ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             self.instr.drop_on_panel = false;
         }
         let on_panel = !dropped.is_empty() && std::mem::take(&mut self.instr.drop_on_panel);
-        match dropped.len() {
-            0 => {}
-            _ if self.recording() => {} // no drops into a take being recorded
-            _ if self.batch.is_some() => self.batch.as_mut().unwrap().add(&dropped),
-            _ if self.dialog.is_some() || self.settings_win.is_some() || self.link.is_some() => {}
-            n if n > 1 || dropped[0].is_dir() => self.queue.push(Action::Batch(dropped)),
-            1 if self.busy() => self.set_status("Wait for the current task to finish."),
-            // On the sound panel: the selected track's sound plays the file (a .micus file is still a song).
-            1 if on_panel && self.selected_track().is_some() && !is_pack(&dropped[0]) => self.file_to_sample(dropped.into_iter().next().unwrap()),
-            1 if self.dialog.is_some() || self.settings_win.is_some() || self.link.is_some() || self.doc.as_ref().is_some_and(|d| d.find.is_some()) => {}
-            1 => {
-                let path = dropped.into_iter().next().unwrap();
-                // A .micus file is a new song. Over a track: into it; under the tracks or over the ruler: a new track.
-                match self.doc.as_ref().filter(|d| !d.temp).map(|d| (d.wave.drop_into, d.wave.playhead)) {
-                    _ if is_pack(&path) => self.import_pack(path),
-                    // The playhead is under the mouse while a file is held over the tracks.
-                    Some((into, at)) => self.insert_at(path, self.audio_track(into), at, None, false),
-                    None => self.open_now(path),
+        if dropped.is_empty() || self.recording() || self.dialog.is_some() || self.settings_win.is_some() || self.link.is_some() {
+            return; // no drops into a take being recorded, nor under a window
+        }
+        if self.busy() {
+            return self.set_status("Wait for the current task to finish.");
+        }
+        // Several files (or a folder): their sounds go into one track, one after the other, in the order of their names.
+        let mut files = if dropped.len() > 1 || dropped[0].is_dir() {
+            let mut v: Vec<PathBuf> = crate::core::steps::list_inputs(&dropped).into_iter().filter(|p| !is_pack(p)).collect();
+            v.sort_by_key(|p| file_name(p).to_lowercase());
+            v
+        } else {
+            dropped
+        };
+        if files.is_empty() {
+            return self.set_status("No sound in what was dropped.");
+        }
+        // On the sound panel: the selected track's sound plays the file (a .micus file is still a song).
+        if on_panel && files.len() == 1 && self.selected_track().is_some() && !is_pack(&files[0]) {
+            return self.file_to_sample(files.remove(0));
+        }
+        if self.doc.as_ref().is_some_and(|d| d.find.is_some()) {
+            return;
+        }
+        // A .micus file is a new song. Over a track: into it; under the tracks or over the ruler: a new track.
+        match self.doc.as_ref().filter(|d| !d.temp).map(|d| (d.wave.drop_into, d.wave.playhead)) {
+            _ if is_pack(&files[0]) => self.import_pack(files.remove(0)),
+            // The playhead is under the mouse while a file is held over the tracks.
+            Some((into, at)) => self.insert_at(Insert { paths: files, into: self.audio_track(into), at, name: None, level: false }),
+            None => {
+                // A blank song: one file opens it; several go in as one edit (one undo takes the song back to blank).
+                if files.len() == 1 {
+                    return self.open_now(files.remove(0));
                 }
+                let empty = Project { sample_rate: 48_000, channels: 2, tracks: Vec::new(), ..Default::default() };
+                if let Some(old) = self.doc.take() {
+                    self.reap_save(true);
+                    let mut d = Doc::new(empty, old.name, self.settings.last_export_folder.as_deref(), self.session.clone());
+                    d.temp = true;
+                    self.doc = Some(d);
+                }
+                self.insert_at(Insert { paths: files, into: None, at: 0, name: None, level: false });
             }
-            _ => {}
         }
     }
 
     fn handle_shortcuts(&mut self) {
-        let modal = self.dialog.is_some() || self.settings_win.is_some() || self.link.is_some() || self.batch.is_some();
+        let modal = self.dialog.is_some() || self.settings_win.is_some() || self.link.is_some();
         // Mid-drag the gesture holds block indexes: an undo would make the release hit another block.
         let dragging = self.doc.as_ref().is_some_and(|d| d.wave.dragging()) || fx_rows::dragging(&self.ctx);
         // Esc shuts the list of sounds first, its search being typed or not. A name being typed in it, or a menu, needs the key.
         if !modal && self.instr.list.as_ref().is_some_and(|l| l.rename.is_none()) && !egui::Popup::is_any_open(&self.ctx) && self.ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.instr.list = None;
         }
+        if std::mem::take(&mut self.search.held) && self.ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.search.text.clear();
+            return;
+        }
         if modal || dragging || self.ctx.egui_wants_keyboard_input() {
             return;
+        }
+        // Up and down go through the open list of sounds.
+        if let Some(st) = &mut self.instr.list {
+            st.step += self.ctx.input_mut(|i| i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) as isize - i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) as isize);
+        }
+        // Enter keeps the phrase that waits, Esc lets it go: only while one is shown.
+        if self.ghost_place().is_some() {
+            if self.ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+                self.keep_phrase();
+            } else if self.ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.drop_phrase();
+            }
         }
         // Enter applies in Find silences and Find clicks (a fixed key of the mode, like Esc for leaving it).
         if self.doc.as_ref().is_some_and(|d| d.find.is_some())
@@ -1943,8 +2116,8 @@ impl App {
         if !self.ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        // Asks only while a Save or a batch writes a file: closing would leave it half-written.
-        let saving = self.doc.as_ref().is_some_and(|d| matches!(d.task, Some((TaskKind::Save { .. }, _)))) || self.batch.as_ref().is_some_and(batch_win::BatchWin::running);
+        // Asks only while a Save writes a file: closing would leave it half-written.
+        let saving = self.doc.as_ref().is_some_and(|d| matches!(d.task, Some((TaskKind::Save { .. }, _))));
         if saving && !self.closing && !self.is_dev_probe() {
             self.ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.dialog = Some(Dialog::StopSaving);
@@ -1968,13 +2141,10 @@ impl App {
         }
     }
 
-    /// Stop saving: cancels the Save or batch, gives it up to a second to remove its temp file, then closes.
+    /// Stop saving: cancels the Save, gives it up to a second to remove its temp file, then closes.
     fn stop_and_close(&mut self) {
         self.closing = true;
         let deadline = Instant::now() + Duration::from_secs(1);
-        if let Some(w) = &mut self.batch {
-            w.stop(deadline);
-        }
         if let Some(d) = &mut self.doc {
             d.ed.cancel_task();
             while Instant::now() < deadline && d.ed.poll().is_none() && d.ed.task_status().is_some() {
@@ -2002,13 +2172,16 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         keys::clipboard_events_for_text_fields(ctx, raw);
         // Tab would give a button the focus, and the playing keys with it. In a text field or a window it moves as usual.
-        let window = self.dialog.is_some() || self.settings_win.is_some() || self.link.is_some() || self.batch.is_some();
+        let window = self.dialog.is_some() || self.settings_win.is_some() || self.link.is_some();
         if !window && !ctx.text_edit_focused() && keys::action_for(&self.settings.shortcuts, "Tab").is_none() {
             raw.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
         }
         dropzone::feed(raw);
         #[cfg(feature = "dev")]
-        self.drive(raw);
+        {
+            self.drive(raw);
+            dev_script::feed(ctx, raw);
+        }
     }
 
     /// Runs on every pass, also while the window is minimized or covered (`ui` is skipped then):
@@ -2048,7 +2221,6 @@ impl eframe::App for App {
         self.bank_frame();
         self.handle_shortcuts();
         self.track_window();
-        self.menu_bar(ui);
         self.window_title();
         self.songs_panel(ui);
         if self.doc.is_some() {
@@ -2058,7 +2230,7 @@ impl eframe::App for App {
             self.task_strip(ui);
             egui::CentralPanel::default().frame(bar(PAGE, 0)).show(ui, |_| {});
         }
-        self.batch_window(frame);
+        self.canvas_menus();
         self.dialogs();
         self.settings_window();
         self.link_window();
@@ -2066,6 +2238,7 @@ impl eframe::App for App {
         for a in std::mem::take(&mut self.queue) {
             self.act(a, frame);
         }
+        self.start_drag(frame);
         #[cfg(feature = "dev")]
         self.perf_step(frame);
     }
@@ -2121,6 +2294,8 @@ enum Icon {
     Pause,
     Stop,
     Loop,
+    Undo,
+    Redo,
 }
 
 /// A press let go on its button is a click, held long or with the mouse sliding on it: egui drops one that lasts 0.8 s or moves 6 px.
@@ -2168,13 +2343,21 @@ fn icon_button(ui: &mut Ui, icon: Icon, on: bool, enabled: bool) -> egui::Respon
             p.line_segment([c + vec2(2.0, -6.0), c + vec2(4.0, -4.0)], s);
             p.line_segment([c + vec2(-2.0, 6.0), c + vec2(-4.0, 4.0)], s);
         }
+        // An arrow turning back (Redo: its mirror image).
+        Icon::Undo | Icon::Redo => {
+            let m = if matches!(icon, Icon::Undo) { 1.0 } else { -1.0 };
+            let at = |x: f32, y: f32| c + vec2(x * m, y);
+            let s = Stroke::new(1.6, ink);
+            p.add(egui::Shape::line(vec![at(-6.0, -2.0), at(2.0, -2.0), at(5.0, -0.5), at(6.0, 2.0), at(5.0, 4.5), at(2.0, 6.0), at(-1.0, 6.0)], s));
+            p.add(egui::Shape::line(vec![at(-2.5, -5.5), at(-6.0, -2.0), at(-2.5, 1.5)], s));
+        }
     }
     resp
 }
 
 /// The red Stop button that replaces the four transport buttons while recording, as wide as them: the time keeps its place.
 fn stop_button(ui: &mut Ui) -> egui::Response {
-    let w = 4.0 * ICON_BUTTON + 3.0 * ui.spacing().item_spacing.x;
+    let w = 6.0 * ICON_BUTTON + 5.0 * ui.spacing().item_spacing.x + 10.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, ICON_BUTTON), Sense::click());
     let resp = sure_click(ui, resp);
     let p = ui.painter();
@@ -2243,93 +2426,6 @@ fn dialog_buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 }
 
 impl App {
-    fn menu_item(&mut self, ui: &mut Ui, label: &str, a: Action, tip: Option<&str>) {
-        let blocked = self.blocked(&a);
-        let resp = ui.add_enabled(blocked.is_none(), Button::new(label).shortcut_text(RichText::new(self.shortcut(&a)).color(FAINT)));
-        let resp = match (blocked, tip) {
-            (Some(why), _) => resp.on_disabled_hover_text(why),
-            (None, Some(t)) => resp.on_hover_text(t),
-            (None, None) => resp,
-        };
-        if resp.clicked() {
-            self.queue.push(a);
-            ui.close();
-        }
-    }
-
-    fn menu_bar(&mut self, ui: &mut Ui) {
-        Panel::top("menu_bar").exact_size(MENU_BAR_H + 1.0).frame(bar(PANEL, 6)).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            egui::MenuBar::new().style(menu_bar_style).ui(ui, |ui| {
-                let recording = self.recording();
-                ui.add_enabled_ui(!recording, |ui| {
-                ui.menu_button("File", |ui| {
-                    ui.set_min_width(220.0);
-                    self.menu_item(ui, "New song", Action::NewSong, None);
-                    self.menu_item(ui, "Open…", Action::Open, None);
-                    let recent: Vec<PathBuf> = self.settings.recent_files.iter().filter(|f| f.is_file()).cloned().collect();
-                    ui.add_enabled_ui(!recent.is_empty() && !self.busy(), |ui| {
-                        ui.menu_button("Open recent", |ui| {
-                            for f in recent {
-                                if ui.button(file_name(&f)).on_hover_text(f.display().to_string()).clicked() {
-                                    self.queue.push(Action::OpenPath(f));
-                                    ui.close();
-                                }
-                            }
-                        });
-                    });
-                    self.menu_item(ui, "Record", Action::Record, None);
-                    self.menu_item(ui, "Batch…", Action::Batch(Vec::new()), None);
-                    ui.separator();
-                    if ui.add(Button::new("Exit").shortcut_text(RichText::new("Alt+F4").color(FAINT))).clicked() {
-                        self.queue.push(Action::Exit);
-                        ui.close();
-                    }
-                });
-                });
-                let has_doc = self.has_sound() && !recording;
-                ui.add_enabled_ui(has_doc, |ui| {
-                    ui.menu_button("Edit", |ui| {
-                        ui.set_min_width(220.0);
-                        self.menu_item(ui, "Undo", Action::Undo, None);
-                        self.menu_item(ui, "Redo", Action::Redo, None);
-                        ui.separator();
-                        self.menu_item(ui, "Cut", Action::Cut, None);
-                        self.menu_item(ui, "Copy", Action::Copy, None);
-                        self.menu_item(ui, "Paste", Action::Paste, None);
-                        self.menu_item(ui, "Delete", Action::Delete, None);
-                        self.menu_item(ui, "Trim to selection", Action::Trim, None);
-                        self.menu_item(ui, "Split", Action::Split, None);
-                        ui.separator();
-                        self.menu_item(ui, "Select all", Action::SelectAll, None);
-                    });
-                    ui.menu_button("Effects", |ui| {
-                        ui.set_min_width(200.0);
-                        let item = |app: &mut App, ui: &mut Ui, key: &str| {
-                            let Some(e) = effects::find(key) else { return };
-                            let label = if e.params().is_empty() { e.name().to_string() } else { format!("{}…", e.name()) };
-                            app.menu_item(ui, &label, Action::Effect(e.key()), Some(e.description()));
-                        };
-                        effects::CLEAN_UP.iter().for_each(|k| item(self, ui, k));
-                        ui.separator();
-                        self.menu_item(ui, "Find silences", Action::FindSilences, None);
-                        self.menu_item(ui, "Find clicks", Action::FindClicks, None);
-                    });
-                });
-                if ui.add_enabled(!recording, Button::new("Settings")).clicked() {
-                    self.queue.push(Action::Settings);
-                }
-                ui.add_enabled_ui(!recording, |ui| {
-                    ui.menu_button("Help", |ui| {
-                        ui.set_min_width(200.0);
-                        self.menu_item(ui, "About Micus", Action::About, None);
-                        self.menu_item(ui, "Open log folder", Action::OpenLog, None);
-                    });
-                });
-            });
-        });
-    }
-
     /// The task running now: (label, progress, start). It shows in the status row, whose height is the same with or without one.
     fn task_info(&self) -> Option<(String, f32, Instant)> {
         let finding = self.doc.as_ref().and_then(|d| d.find.as_ref()).and_then(|f| f.task.as_ref().map(|t| (t, f.started)));
@@ -2409,6 +2505,7 @@ impl App {
         self.piano_strip(ui);
         let playing = self.player.is_playing().then(|| self.player.pos());
         let can_edit = !self.busy() && !self.recording();
+        let blank = can_edit && self.doc.as_ref().is_some_and(|d| d.ed.project().tracks.is_empty());
         let note_preview = self.doc.as_ref().and_then(|d| self.note_stand_in(d.ed.project().sample_rate, d.ed.project().channels));
         let sung = self.sung_live();
         let drop_at = if can_edit && self.dialog.is_none() { self.file_drag_pos().or(self.sfx.drag_pos()) } else { None };
@@ -2420,10 +2517,15 @@ impl App {
         let drop_at = drop_at.filter(|_| !on_panel);
         let Some(d) = &mut self.doc else { return };
         d.wave.sound_rect = self.instr.panel;
+        d.wave.shortcuts.clone_from(&self.settings.shortcuts);
         if let Some(pos) = playing {
             d.wave.follow(pos);
         }
+        let ghost = self.ghost();
+        let Some(d) = &mut self.doc else { return };
+        d.wave.ghost = ghost;
         let mut events = Vec::new();
+        let mut start = None;
         {
             // Recording: the take shows where it will go.
             let guard;
@@ -2450,11 +2552,24 @@ impl App {
             egui::CentralPanel::default().frame(bar(CANVAS, 0)).show(ui, |ui| {
                 let rect = ui.max_rect();
                 events = d.wave.show(ui, rect, project, playing, can_edit, drop_at, live, regions);
+                if blank {
+                    start = empty_buttons(ui, rect);
+                }
                 // A take stays on its track: what is played goes where it is heard.
                 if let Some(r) = &self.note_rec {
                     d.wave.track = r.take.track;
                 }
             });
+        }
+        match start {
+            Some(Start::Record) => self.queue.push(Action::Record),
+            Some(Start::Open) => self.queue.push(Action::Open),
+            Some(Start::Play) => {
+                self.add_first_track();
+                self.settings.strip_open = true;
+                self.save_settings();
+            }
+            None => {}
         }
         for e in events {
             match e {
@@ -2471,6 +2586,7 @@ impl App {
                         }
                     }
                 }
+                wave::Event::Keep => self.keep_phrase(),
                 wave::Event::Toggle(i) => {
                     if let Some(f) = self.doc.as_mut().and_then(|d| d.find.as_mut()) {
                         f.toggle(i);
@@ -2531,20 +2647,8 @@ impl App {
                     }
                 }
                 wave::Event::Track(e) => self.track_event(e),
-                wave::Event::Locate { track, idx } => {
-                    if let Some(b) = self.doc.as_ref().and_then(|d| d.ed.project().tracks.get(track)?.blocks.get(idx)) {
-                        self.queue.push(Action::Locate(b.source.id));
-                    }
-                }
                 wave::Event::Block { track, idx, act } => self.block_act(&[(track, idx)], act),
                 wave::Event::Bubble { picks, act } => self.block_act(&picks, act),
-                wave::Event::RemoveBlock { track, idx } => {
-                    let Some(d) = &self.doc else { return };
-                    if let Some(b) = d.ed.project().tracks.get(track).and_then(|t| t.blocks.get(idx)) {
-                        let e = edit::remove_spans(d.ed.project(), &[(track, b.offset..b.end())]);
-                        self.apply(e);
-                    }
-                }
             }
         }
     }
@@ -2572,7 +2676,9 @@ impl App {
         let pos = if playing { self.player.pos() } else { self.doc.as_ref().map_or(0, |d| d.wave.playhead) };
         let busy = self.busy();
         let play_key = self.shortcut(&Action::PlayPause);
-        let save_key = self.shortcut(&Action::Save);
+        let (save_key, part_key) = (self.shortcut(&Action::Save), self.shortcut(&Action::SaveSelection));
+        let (undo_why, redo_why) = (self.blocked(&Action::Undo), self.blocked(&Action::Redo));
+        let mut drag = false;
         let Some(d) = &mut self.doc else { return };
         let looping = d.looping;
         let blank = d.temp && rec_secs.is_none();
@@ -2608,10 +2714,23 @@ impl App {
                 if icon_button(ui, Icon::Loop, looping, true).on_hover_text(if looping { "Loop on" } else { "Loop" }).clicked() {
                     queue.push(Action::Loop);
                 }
+                // In a narrow window undo and redo give way to the time and the save (Ctrl+Z and the timeline's menu stay).
+                let part = d.wave.play_range().is_some();
+                let history = ui.available_width() > if part || d.export.armed.is_some() { 580.0 } else { 450.0 };
+                if history {
+                    ui.add_space(10.0);
+                }
+                for (icon, why, a) in [(Icon::Undo, undo_why, Action::Undo), (Icon::Redo, redo_why, Action::Redo)].into_iter().filter(|_| history) {
+                    let r = icon_button(ui, icon, false, why.is_none());
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, why.is_none(), if a == Action::Undo { "Undo" } else { "Redo" }));
+                    if r.clicked() && why.is_none() {
+                        queue.push(a);
+                    }
+                }
                 ui.add_space(10.0);
                 fixed_digits(ui, &fmt_frames(pos, rate), FontId::proportional(22.0), TEXT);
                 // The song's length goes first when the name's field (120 px) and the buttons need the room (the status bar takes it).
-                let right = if d.export.armed.is_some() { 460.0 } else if d.wave.sel.is_empty() { 330.0 } else { 410.0 };
+                let right = if d.export.armed.is_some() { 490.0 } else if part { 480.0 } else { 360.0 };
                 let dropped = ui.available_width() <= right + 90.0;
                 if dropped != self.length_dropped {
                     self.length_dropped = dropped;
@@ -2624,27 +2743,28 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_enabled_ui(!busy && rec_secs.is_none() && !blank, |ui| {
                         // A changed name, folder or format disarms REPLACE.
-                        if d.export.armed.as_ref().is_some_and(|a| *a != d.export.target()) {
+                        if d.export.armed.as_ref().is_some_and(|(a, _)| *a != d.export.target()) {
                             d.export.armed = None;
                         }
-                        if let Some(target) = d.export.armed.clone() {
+                        if let Some((target, part)) = d.export.armed.clone() {
+                            let again = if part { Action::SaveSelection } else { Action::Save };
                             let replace = ui.add(Button::new(RichText::new("REPLACE").font(semibold(13.0)).color(TEXT)).fill(DANGER).min_size(vec2(0.0, BUTTON_H)));
                             if replace.on_hover_text(format!("{} exists. Click again to replace it.", file_name(&target))).clicked() {
-                                queue.push(Action::Save);
+                                queue.push(again.clone());
                             }
                             let alt = export::free_variant(&d.export.folder, d.export.name.trim(), d.export.format);
                             let suffix = alt.rsplit('_').next().unwrap_or("1").to_string();
                             if ui.add(quiet(&format!("Save as _{suffix}"))).on_hover_text(format!("{alt}.{}", d.export.format)).clicked() {
                                 d.export.name = alt;
                                 d.export.armed = None;
-                                queue.push(Action::Save);
+                                queue.push(again);
                             }
                         } else {
-                            let label = if d.wave.sel.is_empty() { "SAVE" } else { "SAVE SELECTION" };
-                            let save = ui.add(primary(label).min_size(vec2(0.0, BUTTON_H)));
-                            let tip = if d.wave.sel.is_empty() { "Save the whole sound" } else { "Save the selection" };
-                            if save.on_hover_text(format!("{tip}   {save_key}")).clicked() {
+                            if ui.add(primary("SAVE").min_size(vec2(0.0, BUTTON_H))).on_hover_text(format!("Save the whole song   {save_key}")).clicked() {
                                 queue.push(Action::Save);
+                            }
+                            if d.wave.play_range().is_some() && ui.add(Button::new("SAVE SELECTION").min_size(vec2(0.0, BUTTON_H))).on_hover_text(format!("Save the selection   {part_key}")).clicked() {
+                                queue.push(Action::SaveSelection);
                             }
                         }
                         let fmt_name = encode::find(d.export.format).map_or("?", |e| e.name());
@@ -2655,17 +2775,20 @@ impl App {
                             d.export.menu_open = !d.export.menu_open;
                         }
                         // Beside REPLACE the name comes first: it is the question.
-                        if d.export.armed.is_none() || ui.available_width() > 200.0 {
+                        if ui.available_width() > if d.export.armed.is_some() { 200.0 } else { 44.0 } {
                             let file = ui.add(Button::new("FILE").min_size(vec2(0.0, BUTTON_H)));
                             if file.on_hover_text(short_path(&d.export.folder)).clicked() {
                                 queue.push(Action::PickFolder);
                             }
                         }
                         // The name gives way first when the window is narrow, and goes when nothing of it could be read: the time on the left is never covered.
-                        let w = (ui.available_width() - 8.0).min(220.0);
+                        let w = (ui.available_width() - 8.0 - dragout::WIDTH).min(220.0);
                         let field = text_field(ui, ui.make_persistent_id("export_name"), &mut d.export.name);
-                        if w >= 60.0 && ui.add(field.desired_width(w).min_size(vec2(w, BUTTON_H))).on_hover_text("File name").changed() {
-                            d.export.armed = None;
+                        if w >= 60.0 {
+                            if ui.add(field.desired_width(w).min_size(vec2(w, BUTTON_H))).on_hover_text("File name").changed() {
+                                d.export.armed = None;
+                            }
+                            drag = dragout::handle(ui);
                         }
                         if d.export.menu_open {
                             format_menu(ui, fmt.rect, &mut d.export);
@@ -2675,6 +2798,9 @@ impl App {
             });
         });
         self.queue.extend(queue);
+        if drag {
+            self.drag_song();
+        }
     }
 
     fn status_bar(&mut self, ui: &mut Ui) {
@@ -2895,27 +3021,6 @@ impl App {
         self.queue.extend(then);
     }
 
-    fn batch_window(&mut self, frame: &eframe::Frame) {
-        let Some(w) = &mut self.batch else { return };
-        let ffmpeg = tools::find(Tool::Ffmpeg, self.settings.ffmpeg_path.as_deref());
-        match w.show(&self.ctx, &mut self.settings, ffmpeg, frame) {
-            batch_win::Out::Open => {}
-            batch_win::Out::Close => self.batch = None,
-            batch_win::Out::Changed => self.save_settings(),
-            batch_win::Out::NeedsFfmpeg => self.dialog = Some(Dialog::Tools { missing: vec![Tool::Ffmpeg], then: Then::Batch }),
-        }
-    }
-
-    /// The batch window's Run, once the tools prompt is answered.
-    fn start_batch(&mut self) {
-        let ffmpeg = self.ffmpeg();
-        if let Some(w) = &mut self.batch
-            && let Err(e) = w.start(&self.settings, ffmpeg)
-        {
-            self.error("Can't start the batch", &e);
-        }
-    }
-
     fn link_window(&mut self) {
         let Some(w) = &mut self.link else { return };
         match w.show(&self.ctx) {
@@ -2997,6 +3102,19 @@ fn format_menu(ui: &mut Ui, anchor: Rect, export: &mut ExportBar) {
         && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area.response.rect.contains(p) && !anchor.contains(p));
     if clicked_outside {
         export.menu_open = false;
+    }
+}
+
+/// Why `name` cannot be a file name.
+fn check_name(name: &str) -> std::result::Result<(), String> {
+    let name = name.trim();
+    let bad = |c: char| "<>:\"/\\|?*".contains(c) || c.is_control();
+    if name.is_empty() {
+        Err("Type a file name first.".into())
+    } else if name.chars().any(bad) || name.ends_with('.') {
+        Err("A file name can't contain < > : \" / \\ | ? * or end with a dot.".into())
+    } else {
+        Ok(())
     }
 }
 

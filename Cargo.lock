@@ -2121,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "micus"
-version = "1.18.2"
+version = "1.19.0"
 dependencies = [
  "arboard",
  "clap",

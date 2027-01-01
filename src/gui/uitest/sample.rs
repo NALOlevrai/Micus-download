@@ -155,7 +155,11 @@ fn drive_sample_panel_edits() {
     let row = ctl(&ctx, "sound:Soft piano").unwrap().center();
     t.click(row.x, row.y);
     t.settle();
-    t.check(sound(&t).sample() == 0 && ctl(&ctx, "shape").is_some(), "picking a preset dropped the sample; the keyboard plays the sound: its knobs are there");
+    let close = ctl(&ctx, "name").unwrap().center();
+    t.click(close.x, close.y); // the list stays open: its button closes it
+    t.frames(3);
+    t.settle();
+    t.check(sound(&t).sample() == 0 && ctl(&ctx, "volume").is_some(), format!("picking a preset dropped the sample; name {name:?} then {close:?}, list {}", t.a().instr.list.is_some()));
     t.act(Action::Undo);
     t.settle();
     t.check(sound(&t).sample() == id, "one undo gave the sample back");

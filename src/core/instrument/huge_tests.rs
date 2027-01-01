@@ -246,7 +246,7 @@ fn a_recorded_block_sounds_as_it_did_live() {
     }
 }
 
-/// The most the pad can play: a chord, its walking bass, the melody bent and turning, the answer under it, sharp, soft or neither.
+/// The most the pad can play: a chord, its walking bass, the melody bent and turning, sharp, soft or neither.
 /// No voice is ever taken from a note that is held, and the notes neither pile up nor sink.
 #[test]
 fn ten_voices_are_enough_for_everything_at_once() {
@@ -279,7 +279,7 @@ fn ten_voices_are_enough_for_everything_at_once() {
             }
             let sinks = at(&out, 4500, 5500) - at(&out, 2500, 3500);
             println!("{name}, way {way:#x}: {} notes held at most, {} voices, level after 4 s {sinks:.1} dB", most.0, most.1);
-            assert!(most.0 == 6 && sinks.abs() < 2.0, "{name}");
+            assert!(most.0 == 5 && sinks.abs() < 2.0, "{name}");
         }
     }
 }
@@ -501,10 +501,9 @@ fn hear(sound: Sound, ms: usize, only: Option<bool>, pad: impl Fn(f64) -> Pad) -
     out
 }
 
-/// A's bass line stands out over the chord's bass without it, with no hole from note to note; B's answer is 6 dB under what the thumb would play
-/// there (how loud a sound is an octave higher is its own affair).
+/// A's bass line stands out over the chord's bass without it, with no hole from note to note.
 #[test]
-fn the_bass_line_and_the_answer_have_their_place_under_the_melody() {
+fn the_bass_line_has_its_place_under_the_melody() {
     for name in ["Soft piano", "Violin", "Electric piano", "Pluck", "Synth choir"] {
         let mut s = factory(name);
         super::bank::Bank::global().load(s.instrument());
@@ -513,15 +512,7 @@ fn the_bass_line_and_the_answer_have_their_place_under_the_melody() {
         let (still, line, over) = (hear(s, 4100, Some(true), chord(false)), hear(s, 4100, Some(true), chord(true)), hear(s, 4100, Some(false), chord(false)));
         let of = |x: &[Vec<f32>; 2]| at(x, 100, 4100);
         let hole = (600..4000).step_by(10).map(|t| at(&line, t, t + 40)).fold(f32::MAX, f32::min) - of(&line);
-        // Four notes in 1.2 s, answered.
-        let phrase = |button: u16| move |t: f64| {
-            let i = ((t - 100.0) / 300.0).floor().clamp(0.0, 3.0);
-            Pad { right: push(t, [0.0, 2.0, 3.0, 1.0][i as usize], 100.0 + 300.0 * i, 350.0 + 300.0 * i, 8.0), buttons: if t == 20.0 { button } else { 0 }, ..Pad::default() }
-        };
-        let (sung, high) = (hear(s, 3200, None, phrase(pad::B)), at(&hear(s, 1600, None, phrase(pad::UP)), 100, 1250));
-        let (melody, answer) = (at(&sung, 100, 1250), at(&sung, 1604, 2754));
-        println!("{name}: chord {:.1} dB, its bass {:.1}, the bass line {:.1} (deepest 40 ms {hole:.1}); melody {melody:.1}, an octave higher {high:.1}, answer {answer:.1}", of(&over), of(&still), of(&line));
+        println!("{name}: chord {:.1} dB, its bass {:.1}, the bass line {:.1} (deepest 40 ms {hole:.1})", of(&over), of(&still), of(&line));
         assert!((2.0..12.0).contains(&(of(&line) - of(&still))) && hole > -12.0, "{name}: the bass line");
-        assert!((answer - high + 6.0).abs() < 1.0 && answer < melody - 5.5, "{name}: the answer");
     }
 }

@@ -8,7 +8,7 @@ pub mod mic;
 pub mod mouse;
 
 use super::{live::VoiceTx, theme::*};
-use crate::core::{instrument::{pad::{self, ArpStyle}, sung::{VoiceOpts, VoiceSrc}, Frame, NoteEvent, Sound}, model::TEMPOS, record};
+use crate::core::{instrument::{pad::{self, ArpStyle}, sung::{VoiceOpts, VoiceSrc}, Frame, NoteEvent, Sound}, model::{TEMPO, TEMPOS}, record};
 use eframe::egui::{self, pos2, Color32, Key, Modifiers, Painter, Pos2, Rect, Ui};
 use std::time::Instant;
 
@@ -152,7 +152,13 @@ pub trait Input {
     /// The input itself changed its octave, or the key (the D-pad): the new (key, octave). Until this is asked it keeps its own.
     fn scale_changed(&mut self) -> Option<(u8, i32)>;
 
-    /// The right column is there, under the input's Octave the song's Scale, Key and Tempo (not on the microphone's Voice).
+    /// The input's octave, and whether it may go down, and up.
+    fn octave_now(&mut self) -> (i32, (bool, bool));
+
+    /// Moves it.
+    fn step_octave(&mut self, by: i32);
+
+    /// The right column (`song_block`) is there: not on the microphone's Voice, nor where a drum kit is played note by note.
     fn has_column(&self) -> bool {
         true
     }
@@ -216,19 +222,12 @@ pub fn all() -> Vec<Box<dyn Input>> {
     vec![Box::new(keyboard::Keyboard::new()), Box::new(mic::Mic::new()), Box::new(gamepad::Gamepad::new()), Box::new(mouse::Mouse::new())]
 }
 
-/// From one row of a view's right column to the next.
-const STEP: f32 = 40.0;
-
-/// The middle of row `i` of the right column: Octave, Scale, Key, Tempo.
-fn row_y(col: Rect, i: usize) -> f32 {
-    col.center().y + (i as f32 - 1.5) * STEP
-}
 /// Width of the label column of a row (`Octave`, `Scale`); tighter in a narrow column so the controls keep some room.
 pub fn label_w(col: Rect) -> f32 {
     if col.width() < 150.0 { 46.0 } else { 60.0 }
 }
 
-/// A view's centre (all the width the right column leaves) and its right column (`row_y`: the same for every input), in the
+/// A view's centre (all the width the right column leaves) and its right column (`song_block`: the same for every input), in the
 /// strip `rect` given to `view`. Draws the thin separator between them.
 pub fn columns(ui: &Ui, rect: Rect) -> (Rect, Rect) {
     let (centre, col) = split(rect);
@@ -262,87 +261,195 @@ pub fn row_label(ui: &Ui, col: Rect, cy: f32, text: &str) {
     ui.painter().text(pos2(col.left(), cy), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(12.0), MUTED);
 }
 
-/// `Octave  ‹ 4 ›` across `col` (the same in every input). `can`: whether it may go down, and up. Returns -1, 0 or 1: the arrow that was
-/// clicked (an arrow at its limit is dimmed and does nothing).
-pub fn octave_group(ui: &mut Ui, col: Rect, octave: i32, (can_down, can_up): (bool, bool)) -> i32 {
+/// What the block on the right of the strip shows: only what serves the input.
+pub struct Shows {
+    /// The input's octave, and whether it may go down, and up.
+    pub octave: (i32, (bool, bool)),
+    pub scale: u8,
+    pub key: u8,
+    /// All notes has no key, except for the inputs that play chords: they are always in one.
+    pub keyed: bool,
+    /// The input plays Major or Minor only (`mouse::minor`): those two are listed, lit on what it plays.
+    pub two: bool,
+    pub tempo: Option<f32>,
+    /// A sung take is recording: it keeps what it began with.
+    pub locked: bool,
+}
+
+/// What was changed on it.
+#[derive(Default)]
+pub struct Picked {
+    pub octave: i32,
+    pub key: Option<(u8, u8)>,
+    pub bpm: Option<f32>,
+    /// A gesture on the tempo ended.
+    pub tempo_end: bool,
+}
+
+const SCALE_H: f32 = 26.0;
+const PIANO_H: f32 = 70.0;
+const BOX_H: f32 = 36.0;
+const GAP: f32 = 6.0;
+/// The note names the scale buttons show, and the shorter ones for a strip too narrow for them.
+const SCALE_NAMES: [[&str; 5]; 2] = [["All", "Major", "Minor", "Pentatonic", "Blues"], ["All", "Maj", "Min", "Penta", "Blues"]];
+
+/// The scales, a one-octave piano (the root in the track's colour, the scale's notes light; a click makes a note the root), Octave and Tempo.
+pub fn song_block(ui: &mut Ui, col: Rect, s: Shows) -> Picked {
+    let mut out = Picked::default();
+    let top = (col.center().y - (SCALE_H + PIANO_H + BOX_H + 2.0 * GAP) / 2.0).round();
+    let row = |y: f32, h: f32| Rect::from_min_size(pos2(col.left(), y), egui::vec2(col.width(), h));
+    let scales = row(top, SCALE_H);
+    let piano = row(scales.bottom() + GAP, PIANO_H);
+    let boxes = row(piano.bottom() + GAP, BOX_H);
+    ui.add_enabled_ui(!s.locked, |ui| {
+        if let Some(scale) = scale_row(ui, scales, s.scale, s.two) {
+            out.key = Some((scale, s.key));
+        }
+        // What plays: Major or Minor for the mouse, whatever the song says.
+        let scale = if s.two { 1 + mouse::minor(s.scale) as u8 } else { s.scale };
+        if let Some(key) = one_octave(ui, piano, scale, s.key, s.keyed || scale != 0) {
+            out.key = Some((s.scale, key));
+        }
+    });
+    let both = s.tempo.is_some();
+    let w = if both { (col.width() - GAP) / 2.0 } else { col.width() };
+    out.octave = octave_box(ui, Rect::from_min_size(boxes.min, egui::vec2(w, BOX_H)), s.octave.0, s.octave.1);
+    if let Some(tempo) = s.tempo {
+        (out.bpm, out.tempo_end) = tempo_group(ui, Rect::from_min_max(pos2(boxes.right() - w, boxes.top()), boxes.max), tempo);
+    }
+    out
+}
+
+fn scale_row(ui: &mut Ui, r: Rect, scale: u8, two: bool) -> Option<u8> {
+    use egui::{Align2, FontId, Sense};
+    let (listed, lit) = if two { (1..3, 1 + mouse::minor(scale) as u8) } else { (0..5, scale) };
+    let width = |ui: &Ui, t: &str, size: f32| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(size), TEXT).size().x;
+    let gap = 3.0;
+    let gaps = gap * (listed.len() - 1) as f32;
+    // The real names, smaller before shorter.
+    let fits = [(0, 12.0), (0, 11.0), (0, 10.0), (1, 11.0), (1, 9.5)].into_iter().find(|&(n, size)| listed.clone().map(|i| width(ui, SCALE_NAMES[n][i], size) + 6.0).sum::<f32>() + gaps <= r.width());
+    let (names, size) = fits.unwrap_or((1, 9.0));
+    let widths: Vec<f32> = listed.clone().map(|i| width(ui, SCALE_NAMES[names][i], size)).collect();
+    let pad = (r.width() - gaps - widths.iter().sum::<f32>()) / listed.len() as f32;
+    let (mut x, mut to) = (r.left(), None);
+    for (i, w) in listed.zip(widths) {
+        let b = Rect::from_min_size(pos2(x, r.top()), egui::vec2(w + pad, r.height()));
+        x = b.right() + gap;
+        let resp = ui.interact(b, ui.make_persistent_id(("scale", i)), Sense::click());
+        let on = i as u8 == lit;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, format!("Scale: {}", SCALE_NAMES[0][i])));
+        let fill = if on { accent(ui) } else if resp.hovered() { BUTTON_HOVER } else { BUTTON };
+        ui.painter().rect_filled(b, CONTROL_RADIUS, fill);
+        ui.painter().text(b.center(), Align2::CENTER_CENTER, SCALE_NAMES[names][i], FontId::proportional(size), if on { dark(accent(ui)) } else { TEXT });
+        if resp.clicked() && !on {
+            to = Some(i as u8);
+        }
+    }
+    to
+}
+
+/// One octave, C to B. `keyed`: the key counts (and can be chosen).
+fn one_octave(ui: &mut Ui, r: Rect, scale: u8, key: u8, keyed: bool) -> Option<u8> {
     use egui::{vec2, Align2, FontId, Sense};
-    row_label(ui, col, row_y(col, 0), "Octave");
-    let ctl = control_rect(col, row_y(col, 0));
-    let mut step = 0;
-    // The arrows sit on the control's two edges; in a tight column they shrink so the value keeps its place between them.
-    let size = vec2(CONTROL_H.min((ctl.width() - 18.0) / 2.0), CONTROL_H);
-    for (r, way, by, sign, glyph, enabled) in [
-        (Rect::from_min_size(ctl.min, size), "down", -1, "-", "\u{2039}", can_down),
-        (Rect::from_min_size(pos2(ctl.right() - size.x, ctl.top()), size), "up", 1, "+", "\u{203a}", can_up),
-    ] {
-        let resp = ui.interact(r, ui.make_persistent_id(format!("oct-{way}")), Sense::click());
-        ui.painter().rect_filled(r, CONTROL_RADIUS, if resp.hovered() && enabled { BUTTON_HOVER } else { BUTTON });
-        ui.painter().text(r.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, glyph, FontId::proportional(22.0), if enabled { TEXT } else { MUTED.gamma_multiply(0.45) });
-        if resp.on_hover_text(format!("Octave {sign}")).clicked() && enabled {
+    let steps = pad::scale_steps(scale);
+    let gap = 2.0;
+    let white_w = (r.width() - 6.0 * gap) / 7.0;
+    let black = vec2(white_w * 0.68, r.height() * 0.58);
+    let whites = [0u8, 2, 4, 5, 7, 9, 11].into_iter().enumerate().map(|(i, n)| (n, Rect::from_min_size(pos2(r.left() + i as f32 * (white_w + gap), r.top()), vec2(white_w, r.height()))));
+    let blacks = [(1u8, 1), (3, 2), (6, 4), (8, 5), (10, 6)].into_iter().map(|(n, below)| (n, Rect::from_min_size(pos2(r.left() + below as f32 * (white_w + gap) - gap / 2.0 - black.x / 2.0, r.top()), black)));
+    let mut to = None;
+    // The black keys last: they lie on top, drawn and clicked.
+    for (note, k) in whites.chain(blacks) {
+        let is_black = pad::KEYS[note as usize].len() > 1;
+        let resp = ui.interact(k, ui.make_persistent_id(("root", note)), if keyed { Sense::click() } else { Sense::hover() });
+        let root = keyed && note == key;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, keyed, root, format!("Key: {}", pad::KEYS[note as usize])));
+        let within = steps.is_none_or(|s| s.contains(&((note as i32 - key as i32).rem_euclid(12))));
+        let (fill, ink) = match (root, within, is_black) {
+            (true, ..) => (accent(ui), dark(accent(ui))),
+            (_, true, _) => (mix(accent(ui), Color32::WHITE, 0.6), dark(accent(ui))),
+            (_, false, true) => (PAGE, MUTED),
+            (_, false, false) => (BORDER_STRONG, MUTED),
+        };
+        let round = egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 };
+        ui.painter().rect(k, round, fill, egui::Stroke::new(1.0, HEADER_BG), egui::StrokeKind::Outside);
+        // A black key out of the scale is too dark for a name.
+        if !is_black || within || root {
+            ui.painter().text(k.center_bottom() - vec2(0.0, 9.0), Align2::CENTER_CENTER, pad::KEYS[note as usize], FontId::proportional(if is_black { 9.0 } else { 11.0 }), ink);
+        }
+        if resp.clicked() && !root {
+            to = Some(note);
+        }
+    }
+    to
+}
+
+/// A box with a small name over its number, between two arrows. Returns the arrow clicked (-1, 0, 1), whether a middle click was seen on an
+/// arrow, and the box's own response.
+fn number_box(ui: &mut Ui, r: Rect, name: &str, (can_down, can_up): (bool, bool), ids: [&str; 2]) -> (i32, bool, egui::Response) {
+    use egui::{vec2, Align2, FontId, Sense};
+    let whole = ui.interact(r, ui.make_persistent_id(name), Sense::click());
+    whole.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
+    ui.painter().rect_filled(r, CONTROL_RADIUS, BUTTON);
+    ui.painter().text(pos2(r.center().x, r.top() + 10.0), Align2::CENTER_CENTER, name, FontId::proportional(10.0), MUTED);
+    let (mut step, mut reset) = (0, false);
+    let size = vec2(22.0f32.min(r.width() / 4.0), r.height());
+    for (a, id, by, glyph, enabled) in [(Rect::from_min_size(r.min, size), ids[0], -1, "\u{2039}", can_down), (Rect::from_min_size(pos2(r.right() - size.x, r.top()), size), ids[1], 1, "\u{203a}", can_up)] {
+        let resp = ui.interact(a, ui.make_persistent_id(id), Sense::click());
+        if resp.hovered() && enabled {
+            ui.painter().rect_filled(a, CONTROL_RADIUS, BUTTON_HOVER);
+        }
+        ui.painter().text(a.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, glyph, FontId::proportional(20.0), if enabled { TEXT } else { MUTED.gamma_multiply(0.45) });
+        reset |= resp.middle_clicked();
+        if resp.clicked() && enabled {
             step = by;
         }
     }
-    // Counted from the octave at rest.
+    (step, reset, whole)
+}
+
+/// `‹ Octave 0 ›`, counted from the octave at rest. Returns how far it was moved.
+fn octave_box(ui: &mut Ui, r: Rect, octave: i32, can: (bool, bool)) -> i32 {
+    let (step, reset, resp) = number_box(ui, r, "Octave", can, ["oct-down", "oct-up"]);
+    let mut v = (octave + step) as f32;
+    let range = keyboard::MIN_OCTAVE as f32..=keyboard::MAX_OCTAVE as f32;
+    if can.0 || can.1 {
+        number_rule(ui, &resp, &mut v, range, 1.0, keyboard::START_OCTAVE as f32, reset);
+    }
     let shown = match octave - keyboard::START_OCTAVE {
         0 => "0".to_string(),
         by => format!("{by:+}"),
     };
-    ui.painter().text(ctl.center(), Align2::CENTER_CENTER, shown, FontId::proportional(22.0), TEXT);
-    step
+    ui.painter().text(pos2(r.center().x, r.bottom() - 13.0), egui::Align2::CENTER_CENTER, shown, semibold(15.0), TEXT);
+    v as i32 - octave
 }
 
-/// The song's rows of the right column, under Octave, the same whatever plays: Scale and Key (`key`), Tempo. Returns the ones that were
-/// changed, and whether a gesture on the tempo ended. `locked`: Scale, and Key, can't be changed now (dimmed). `two`: the input plays Major or
-/// Minor only (`mouse::minor`): those two are listed, lit on what it plays, and the song's scale stays until one is picked.
-pub fn song_rows(ui: &mut Ui, col: Rect, key: (u8, u8), tempo: f32, locked: [bool; 2], two: bool) -> (Option<(u8, u8)>, Option<f32>, bool) {
-    let mut to = key;
-    for (i, label, id, now, names) in [(1, "Scale", "scale", &mut to.0, &pad::SCALES[..]), (2, "Key", "key", &mut to.1, &pad::KEYS[..])] {
-        song_row(ui, col, i, label, |ui, r| {
-            if locked[i - 1] {
-                ui.disable();
+/// The song's tempo: arrows, drag, or a click to type. Returns the new one, and whether a gesture on it ended.
+fn tempo_group(ui: &mut Ui, r: Rect, tempo: f32) -> (Option<f32>, bool) {
+    let (step, reset, whole) = number_box(ui, r, "Tempo", (tempo > TEMPOS.0, tempo < TEMPOS.1), ["tempo-down", "tempo-up"]);
+    let (mut v, decimals) = (tempo, (tempo.fract() != 0.0) as usize);
+    let middle = Rect::from_min_max(pos2(r.left() + 22.0, r.top() + 17.0), pos2(r.right() - 22.0, r.bottom() - 1.0));
+    let number = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(middle), |ui| {
+            let style = ui.style_mut();
+            style.spacing.interact_size.y = middle.height();
+            style.spacing.button_padding = egui::Vec2::ZERO;
+            style.override_font_id = Some(semibold(15.0));
+            let w = &mut style.visuals.widgets;
+            for w in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+                (w.weak_bg_fill, w.bg_fill, w.bg_stroke) = (Color32::TRANSPARENT, Color32::TRANSPARENT, egui::Stroke::NONE);
             }
-            let two = two && i == 1;
-            let lit = if two { 1 + mouse::minor(*now) as u8 } else { *now };
-            let mut to = lit;
-            egui::ComboBox::from_id_salt(id).icon(combo_arrow).width(r.width()).wrap_mode(egui::TextWrapMode::Truncate).selected_text(names[lit as usize]).show_ui(ui, |ui| {
-                for (i, name) in names.iter().enumerate().filter(|(i, _)| !two || (1..=2).contains(i)) {
-                    ui.selectable_value(&mut to, i as u8, *name);
-                }
-            });
-            if to != lit {
-                *now = to;
-            }
-        });
+            // What is typed counts once it is whole.
+            ui.add_sized(middle.size(), egui::DragValue::new(&mut v).range(TEMPOS.0..=TEMPOS.1).speed(0.5).fixed_decimals(decimals).update_while_editing(false))
+        })
+        .inner;
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("tempo-box"), number.rect));
+    if step != 0 {
+        v = (v + step as f32).round().clamp(TEMPOS.0, TEMPOS.1);
     }
-    let (bpm, end) = song_row(ui, col, 3, "Tempo", |ui, r| {
-        box_look(ui);
-        let (mut v, decimals) = (tempo, (tempo.fract() != 0.0) as usize);
-        // Drag, or a click to type: what is typed counts once it is whole.
-        let resp = ui.add_sized(r.size(), egui::DragValue::new(&mut v).range(TEMPOS.0..=TEMPOS.1).speed(0.5).fixed_decimals(decimals).suffix(" bpm").update_while_editing(false));
-        #[cfg(test)]
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("tempo-box"), resp.rect));
-        let (notches, burst_over) = knob_wheel(ui, &resp);
-        if resp.dragged() || notches != 0.0 {
-            v = (v + notches).round().clamp(TEMPOS.0, TEMPOS.1);
-        }
-        (Some(v).filter(|v| *v != tempo), resp.drag_stopped() || burst_over || resp.changed() && !resp.dragged())
-    });
-    (Some(to).filter(|to| *to != key), bpm, end)
-}
-
-/// Row `i` of the right column: its label, and `add` in the place of its control, as tall and as round as the others.
-fn song_row<R>(ui: &mut Ui, col: Rect, i: usize, label: &str, add: impl FnOnce(&mut Ui, Rect) -> R) -> R {
-    row_label(ui, col, row_y(col, i), label);
-    let r = control_rect(col, row_y(col, i));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
-        ui.spacing_mut().interact_size.y = CONTROL_H;
-        let w = &mut ui.visuals_mut().widgets;
-        for w in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-            w.corner_radius = CONTROL_RADIUS.into();
-        }
-        add(ui, r)
-    })
-    .inner
+    let end = number_rule(ui, &whole, &mut v, TEMPOS.0..=TEMPOS.1, 1.0, TEMPO, reset || number.middle_clicked());
+    (Some(v).filter(|v| *v != tempo), number.drag_stopped() || end || step != 0 || number.changed() && !number.dragged())
 }
 
 /// A two-way switch (`Voice | Notes`) filling `r`: the chosen side has a dim `accent` fill and `accent` text. Returns the side clicked.

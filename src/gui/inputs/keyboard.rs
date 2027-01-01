@@ -4,7 +4,7 @@
 
 use super::Input;
 use crate::{
-    core::instrument::{pad::scale_steps, NoteEvent},
+    core::instrument::{gm, pad::scale_steps, NoteEvent, Sound},
     gui::theme::*,
 };
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Event, Key, Modifiers, Rect, Sense, Ui};
@@ -63,6 +63,10 @@ const BLACK: [PianoKey; 7] = [
 const OCTAVE_DOWN: Key = Key::Z;
 const OCTAVE_UP: Key = Key::X;
 
+/// A drum kit on the same keys, in the order a beat is built (General MIDI's notes): the white keys, then the black ones.
+const DRUMS: [(u8, &str); 10] = [(36, "Kick"), (38, "Snare"), (42, "Hat"), (46, "Open"), (39, "Clap"), (41, "Low tom"), (45, "Mid tom"), (48, "High tom"), (49, "Crash"), (51, "Ride")];
+const MORE_DRUMS: [u8; 7] = [35, 37, 44, 54, 56, 52, 53];
+
 /// Semitones above C of the white key number `i` (0..10) in `scale` started on `key` (0 = C); `None` for All notes (the key's own note, and
 /// the black keys play too).
 fn scale_note(scale: u8, key: u8, i: usize) -> Option<i32> {
@@ -74,6 +78,8 @@ pub struct Keyboard {
     scale: u8,
     key: u8,
     octave: i32,
+    /// The track plays a drum kit: each key is a drum, whatever the scale, the key and the octave.
+    kit: bool,
     /// The app does not know it yet.
     stepped: bool,
     /// (physical key, MIDI note it started): a key up ends the note it started even after an octave change.
@@ -88,7 +94,7 @@ pub struct Keyboard {
 
 impl Keyboard {
     pub fn new() -> Self {
-        Keyboard { scale: 0, key: 0, octave: START_OCTAVE, stepped: false, held: Vec::new(), mouse: None, white_labels: WHITE.each_ref().map(|k| label(k, 0)), black_labels: BLACK.each_ref().map(|k| label(k, 0)), layout: layout() }
+        Keyboard { scale: 0, key: 0, octave: START_OCTAVE, kit: false, stepped: false, held: Vec::new(), mouse: None, white_labels: WHITE.each_ref().map(|k| label(k, 0)), black_labels: BLACK.each_ref().map(|k| label(k, 0)), layout: layout() }
     }
 
     /// Makes the letters on the keys again when the layout changed.
@@ -114,16 +120,21 @@ impl Keyboard {
         self.stepped = true;
     }
 
-    /// Semitones above C that the white key `i` plays now.
-    fn white_note(&self, i: usize) -> i32 {
-        scale_note(self.scale, self.key, i).unwrap_or(WHITE[i].note)
+    /// The note the white key `i` plays now.
+    fn white_note(&self, i: usize) -> u8 {
+        if self.kit { DRUMS[i].0 } else { self.note(scale_note(self.scale, self.key, i).unwrap_or(WHITE[i].note)) }
     }
 
-    /// Semitones above C of the key at this place on the board; `None` for a black key in a scale (they do nothing there).
-    fn semitone(&self, pk: Key) -> Option<i32> {
+    /// The note the black key `i` plays; `None` in a scale (they do nothing there).
+    fn black_note(&self, i: usize) -> Option<u8> {
+        if self.kit { Some(MORE_DRUMS[i]) } else { (self.scale == 0).then(|| self.note(BLACK[i].note)) }
+    }
+
+    /// The note of the key at this place on the board.
+    fn note_of(&self, pk: Key) -> Option<u8> {
         match WHITE.iter().position(|p| p.key == pk) {
             Some(i) => Some(self.white_note(i)),
-            None => BLACK.iter().find(|p| p.key == pk).filter(|_| self.scale == 0).map(|p| p.note),
+            None => BLACK.iter().position(|p| p.key == pk).and_then(|i| self.black_note(i)),
         }
     }
 
@@ -184,6 +195,22 @@ impl Input for Keyboard {
         std::mem::take(&mut self.stepped).then_some((self.key, self.octave))
     }
 
+    fn octave_now(&mut self) -> (i32, (bool, bool)) {
+        (self.octave, (self.octave > MIN_OCTAVE, self.octave < MAX_OCTAVE))
+    }
+
+    fn step_octave(&mut self, by: i32) {
+        self.step(by);
+    }
+
+    fn set_sound(&mut self, sound: &Sound) {
+        self.kit = sound.instrument() == gm::KIT;
+    }
+
+    fn has_column(&self) -> bool {
+        !self.kit
+    }
+
     fn icon(&self, p: &egui::Painter, c: egui::Pos2, color: Color32) {
         let r = Rect::from_center_size(c, vec2(20.0, 12.0));
         p.rect_stroke(r, 2, egui::Stroke::new(1.3, color), egui::StrokeKind::Inside);
@@ -218,11 +245,11 @@ impl Input for Keyboard {
                 Event::Key { key, physical_key, pressed: true, repeat: false, modifiers } if active && self.owns(physical_key.unwrap_or(key), modifiers) => {
                     let pk = physical_key.unwrap_or(key);
                     match pk {
+                        OCTAVE_DOWN | OCTAVE_UP if self.kit => {}
                         OCTAVE_DOWN => self.step(-1),
                         OCTAVE_UP => self.step(1),
                         _ => {
-                            let Some(semitone) = self.semitone(pk) else { continue };
-                            let note = self.note(semitone);
+                            let Some(note) = self.note_of(pk) else { continue };
                             if !self.held.iter().any(|h| h.0 == pk) && note <= 127 {
                                 self.held.push((pk, note));
                                 out.push(NoteEvent::NoteOn { key: note, velocity: VELOCITY });
@@ -247,7 +274,8 @@ impl Input for Keyboard {
     fn view(&mut self, ui: &mut Ui, rect: Rect) -> Vec<NoteEvent> {
         let mut out = Vec::new();
         self.follow_layout(layout());
-        let (centre, col) = super::columns(ui, rect);
+        // A drum kit has the whole strip: no scale to show.
+        let centre = if self.kit { rect } else { super::columns(ui, rect).0 };
         // The piano is 10 white keys of 54 x 112 px; it shrinks only when the centre is narrower than that.
         let gap = 2.0;
         let s = ((centre.width() - 2.0 * PIANO_PAD.min(centre.width() / 20.0)) / (10.0 * (WHITE_W + gap) - gap)).min(1.0).min((rect.height() - 24.0) / KEY_H);
@@ -257,12 +285,6 @@ impl Input for Keyboard {
         let keys_w = pitch * 10.0 - gap;
         let top = rect.top() + (rect.height() - key_h) / 2.0;
         let keys = Rect::from_min_size(pos2(super::under_arrow(ui, centre, keys_w) - keys_w / 2.0, top), vec2(keys_w, key_h));
-
-        let can = |by: i32| (MIN_OCTAVE..=MAX_OCTAVE).contains(&(self.octave + by));
-        let by = super::octave_group(ui, col, self.octave, (can(-1), can(1)));
-        if by != 0 {
-            self.step(by);
-        }
 
         // Keys: white first, black on top. Two faded keys on each side (cut by the centre column) say that the board goes on.
         let sounding = self.sounding();
@@ -279,19 +301,25 @@ impl Input for Keyboard {
             ghosts.rect_filled(white_rect(0).translate(vec2(i as f32 * pitch, 0.0)), round, WHITE_KEY.gamma_multiply(0.3));
         }
         let lit = accent(ui);
-        for i in 0..WHITE.len() {
+        for (i, &(_, drum)) in DRUMS.iter().enumerate() {
             let r = white_rect(i);
-            let on = sounding.contains(&self.note(self.white_note(i)));
+            let on = sounding.contains(&self.white_note(i));
             p.rect_filled(r, round, if on { lit } else { WHITE_KEY });
             // Letters only where a key is wide enough for one (a narrow window), never squeezed together.
+            let ink = if on { dark(lit) } else { WHITE_KEY_LABEL };
             if white_w >= 22.0 {
-                p.text(r.center_bottom() - vec2(0.0, 9.0), Align2::CENTER_CENTER, &self.white_labels[i], semibold(13.0), if on { dark(lit) } else { WHITE_KEY_LABEL });
+                p.text(r.center_bottom() - vec2(0.0, 9.0), Align2::CENTER_CENTER, &self.white_labels[i], semibold(13.0), ink);
+            }
+            // The drum's name over the letter, where the key is wide enough for it.
+            let name = p.layout_no_wrap(drum.to_string(), egui::FontId::proportional(10.0), ink);
+            if self.kit && name.size().x <= white_w - 2.0 {
+                p.galley(pos2(r.center().x - name.size().x / 2.0, r.bottom() - 33.0), name, ink);
             }
         }
-        if self.scale == 0 {
+        if self.kit || self.scale == 0 {
             for (i, b) in BLACK.iter().enumerate() {
                 let r = black_rect(b);
-                let on = sounding.contains(&self.note(b.note));
+                let on = self.black_note(i).is_some_and(|n| sounding.contains(&n));
                 p.rect(r, 5, if on { lit } else { BLACK_KEY }, egui::Stroke::new(1.0, BORDER_STRONG), egui::StrokeKind::Inside);
                 if black_w >= 18.0 {
                     p.text(r.center_bottom() - vec2(0.0, 8.0), Align2::CENTER_CENTER, &self.black_labels[i], semibold(12.0), if on { dark(lit) } else { TEXT_QUIET });
@@ -302,8 +330,8 @@ impl Input for Keyboard {
         // Clicking a drawn key plays it (the black ones first, they are on top).
         let resp = ui.interact(keys, ui.make_persistent_id("piano-keys"), Sense::click_and_drag());
         let under = resp.interact_pointer_pos().filter(|_| resp.is_pointer_button_down_on()).and_then(|pos| {
-            let black = BLACK.iter().find(|b| self.scale == 0 && black_rect(b).contains(pos)).map(|b| b.note);
-            black.or_else(|| (0..WHITE.len()).find(|i| white_rect(*i).expand2(vec2(gap / 2.0, 0.0)).contains(pos)).map(|i| self.white_note(i))).map(|n| self.note(n)).filter(|n| *n <= 127)
+            let black = BLACK.iter().position(|b| black_rect(b).contains(pos)).and_then(|i| self.black_note(i));
+            black.or_else(|| (0..WHITE.len()).find(|i| white_rect(*i).expand2(vec2(gap / 2.0, 0.0)).contains(pos)).map(|i| self.white_note(i))).filter(|n| *n <= 127)
         });
         if under != self.mouse {
             out.extend(self.mouse.take().filter(|key| !self.held.iter().any(|h| h.1 == *key)).map(|key| NoteEvent::NoteOff { key }));

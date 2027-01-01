@@ -2,9 +2,10 @@
 //! that was clicked. It only draws and says what was asked (`Act`): the app applies it (`App::block_act`). It closes on Esc, on a press
 //! outside, and as soon as the song changes in a way it did not make (`signature`).
 
-use super::theme::{accent, select_all, semibold, set_accent, BORDER, BORDER_STRONG, BUBBLE_BG, BUTTON_HOVER, CLIP, PAD, TEXT};
+use super::menus::{self, ink};
+use super::theme::{accent, select_all, semibold, set_accent, BORDER, BORDER_STRONG, BUBBLE_BG, PAD, TEXT};
 use crate::core::{
-    effects::chain::BlockFx,
+    effects::{self, chain::BlockFx},
     model::Project,
 };
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Margin, Pos2, Rect, Sense, Stroke, Ui};
@@ -13,15 +14,18 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-pub const WIDTH: f32 = 150.0;
+pub const WIDTH: f32 = menus::WIDTH;
 const HEAD_H: f32 = 32.0;
-const ACT_H: f32 = 26.0;
+const ACT_H: f32 = 26.0; // `menus::row`
 /// Around the line under the name, and under the last action.
 const GAP: f32 = 4.0;
 const MARGIN: f32 = 4.0;
 
-pub const ACTIONS: [(&str, &str); 6] =
-    [("duplicate", "Duplicate"), ("reverse", "Reverse"), ("to-sound", "To sound"), ("to-notes", "To notes"), ("sound", "Use as sample"), ("delete", "Delete")];
+/// The bubble's rows. An id that `Action::from_id` knows is that command on the selection (the right click selected the block).
+pub const ACTIONS: [(&str, &str); 13] = [
+    ("cut", "Cut"), ("copy", "Copy"), ("duplicate", "Duplicate"), ("split", "Split"), ("trim", "Trim to selection"), ("reverse", "Reverse"),
+    ("to-sound", "To sound"), ("to-notes", "To notes"), ("sound", "Use as sample"), ("find_silences", "Find silences"), ("find_clicks", "Find clicks"), ("cleanup", "Clean up"), ("delete", "Delete"),
+];
 
 /// What the bubble asks for, about the block it is open for, or a row of the effects in the right panel.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +46,10 @@ pub enum Act {
     ToSound,
     ToNotes,
     UseAsSound,
+    /// Cut the block where it was right-clicked.
+    SplitAt(u64),
+    /// An editor command (`Action` id) on the selected blocks.
+    Cmd(String),
     Delete,
 }
 
@@ -56,6 +64,12 @@ pub struct Bubble {
     rename: Option<(String, bool, Option<String>)>,
     /// Where it was drawn last frame (the timeline's wheel leaves the bubble alone).
     rect: Rect,
+    /// Where the block was right-clicked (frames): where Split cuts.
+    pub clicked_at: u64,
+    /// Opened inside a selection that is not the whole block: Delete is for that part.
+    pub part: bool,
+    /// "Clean up" is open: its rows show in place of the row.
+    cleanup: bool,
 }
 
 /// What a frame of the bubble gives back: the requests (track, block, act) and whether it stays open.
@@ -103,7 +117,7 @@ pub fn ctl(ctx: &egui::Context, id: &str) -> Option<Rect> {
 
 impl Bubble {
     pub fn new(project: &Project, track: u64, offset: u64) -> Bubble {
-        Bubble { track, offset, blocks: vec![(track, offset)], sig: signature(project), rename: None, rect: Rect::NOTHING }
+        Bubble { track, offset, blocks: vec![(track, offset)], sig: signature(project), rename: None, rect: Rect::NOTHING, clicked_at: offset, part: false, cleanup: false }
     }
 
     /// For several blocks (track id, offset), the first one is where it is drawn. Fewer than two: like `new`.
@@ -158,7 +172,7 @@ impl Bubble {
     }
 
     /// Draws the bubble centred under `block` (what is seen of it; above it when there is no room). It is done with `Shown::open == false`.
-    pub fn show(&mut self, ctx: &egui::Context, project: &Project, block: Rect, can_edit: bool) -> Shown {
+    pub fn show(&mut self, ctx: &egui::Context, project: &Project, block: Rect, can_edit: bool, shortcuts: &std::collections::BTreeMap<String, Vec<String>>) -> Shown {
         let (Some((t, i)), true) = (self.at(project), can_edit && signature(project) == self.sig) else { return Shown { acts: Vec::new(), open: false } };
         #[cfg(test)]
         ctx.data_mut(|d| d.remove_by_type::<Ctl>());
@@ -168,11 +182,19 @@ impl Bubble {
         let many = picks.len() > 1;
         // Several blocks: what reaches them all, no rename, no per-block actions. To sound and To notes: when a block can.
         let blocks = || picks.iter().map(|&(t, i)| &project.tracks[t].blocks[i]);
-        let actions: Vec<(&str, &str)> = ACTIONS.into_iter().filter(|(id, _)| match *id {
-            "to-sound" => blocks().any(|b| b.notes().is_some()),
-            "to-notes" => blocks().any(|b| b.frozen().is_some()),
-            id => !many || id == "reverse",
-        }).collect();
+        let mut actions: Vec<(String, String)> = Vec::new();
+        for (id, label) in ACTIONS {
+            match id {
+                "to-sound" if !blocks().any(|b| b.notes().is_some()) => {}
+                "to-notes" if !blocks().any(|b| b.frozen().is_some()) => {}
+                "duplicate" | "split" | "sound" if many => {}
+                "cleanup" if self.cleanup => {
+                    actions.extend(effects::CLEAN_UP.iter().filter_map(|k| Some((format!("effect.{k}"), effects::find(k)?.name().to_owned()))));
+                }
+                "cleanup" => actions.push((id.to_owned(), format!("{label}  ›"))),
+                id => actions.push((id.to_owned(), label.to_owned())),
+            }
+        }
 
         let screen = ctx.content_rect();
         let h = HEAD_H + 1.0 + 2.0 * GAP + actions.len() as f32 * ACT_H;
@@ -191,8 +213,12 @@ impl Bubble {
                 ui.painter().rect_filled(line.shrink2(vec2(PAD, 0.0)), 0, BORDER);
                 ui.add_space(GAP);
                 let reverse_on = blocks().all(|b| b.fx.as_deref().is_some_and(|f: &BlockFx| f.chain.get("reverse").is_some()));
-                for &(id, label) in &actions {
-                    if self.action(ui, id, label, reverse_on) {
+                for (id, label) in &actions {
+                    let keys = super::keys::first_key(shortcuts, id);
+                    let color = if id == "reverse" && reverse_on { accent(ui) } else { ink(label) };
+                    let resp = menus::row(ui, WIDTH, label, &keys, true, color);
+                    mark(ui, &format!("act:{id}"), resp.rect);
+                    if resp.clicked() {
                         self.do_action(id, &mut acts, &mut open);
                     }
                 }
@@ -244,29 +270,20 @@ impl Bubble {
         }
     }
 
-    /// One action line: true when clicked.
-    fn action(&self, ui: &mut Ui, id: &str, label: &str, reverse_on: bool) -> bool {
-        let (r, resp) = ui.allocate_exact_size(vec2(WIDTH, ACT_H), Sense::click());
-        mark(ui, &format!("act:{id}"), r);
-        if resp.hovered() {
-            ui.painter().rect_filled(r.shrink2(vec2(4.0, 0.0)), 4, BUTTON_HOVER);
-        }
-        let color = if id == "delete" { CLIP } else if id == "reverse" && reverse_on { accent(ui) } else { TEXT };
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(12.0), color);
-        resp.clicked()
-    }
-
-    /// What an action line asks for; Reverse keeps the bubble open, the others end it.
+    /// What an action line asks for; Reverse and "Clean up" keep the bubble open, the others end it.
     fn do_action(&mut self, id: &str, acts: &mut Vec<Act>, open: &mut bool) {
         match id {
             "reverse" => acts.push(Act::Reverse),
+            "cleanup" => self.cleanup = true,
             _ => {
                 acts.push(match id {
                     "duplicate" => Act::Duplicate,
+                    "split" => Act::SplitAt(self.clicked_at),
                     "to-sound" => Act::ToSound,
                     "to-notes" => Act::ToNotes,
                     "sound" => Act::UseAsSound,
-                    _ => Act::Delete,
+                    "delete" if !self.part => Act::Delete,
+                    id => Act::Cmd(id.to_owned()),
                 });
                 *open = false;
             }

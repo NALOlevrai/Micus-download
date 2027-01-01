@@ -338,7 +338,7 @@ impl App {
                     doc.export.format = "wav";
                     doc.export.picked = true;
                     let target = doc.export.folder.join("drive mix.wav");
-                    doc.export.confirmed.insert(target);
+                    doc.export.confirmed.insert((target, false));
                 }
                 key(raw, Key::S, Modifiers::CTRL);
                 d.pressed = Some(Instant::now());

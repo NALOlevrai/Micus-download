@@ -84,7 +84,7 @@ fn a_dropped_sound_goes_by_what_the_track_holds() {
     t.finish();
 }
 
-/// G5: a double-click on the volume or pan rail is one undo step, back to the value before the first click; one click still sets the value.
+/// G5: a double-click on the pan rail is one undo step, back to the value before the first click; one click still sets the value.
 #[test]
 fn a_double_click_on_a_rail_is_one_undo_step() {
     let mut t = song("rail-double");
@@ -94,21 +94,29 @@ fn a_double_click_on_a_rail_is_one_undo_step() {
     t.frames(2);
     let get = |t: &T| (t.project().tracks[0].volume_db, t.project().tracks[0].pan);
     let (x, top) = (t.doc().wave.area.left() + 60.0, t.doc().wave.lane_top(t.project(), 0));
-    // The middle of the volume row, then of the pan row.
-    for (y, after) in [(top + 36.0, (0.0, 0.5)), (top + 55.0, (-6.0, 0.0))] {
-        t.forget_clicks();
-        t.click(x, y);
-        t.click(x, y);
-        t.frames(30);
-        t.check(get(&t) == after, format!("the double-click reset it ({:?})", get(&t)));
-        t.ctrl(Key::Z);
-        t.check(get(&t) == (-6.0, 0.5), format!("one Ctrl+Z gave the value before back ({:?})", get(&t)));
-        t.forget_clicks();
-        t.click(x, y);
-        t.frames(30);
-        t.check(get(&t) != (-6.0, 0.5) && get(&t) != after, format!("one click sets the value under it ({:?})", get(&t)));
-        t.ctrl(Key::Z);
-        t.check(get(&t) == (-6.0, 0.5), "and is one undo step");
-    }
+    // The middle of the balance row.
+    let (y, after) = (top + 57.0, (-6.0, 0.0));
+    t.forget_clicks();
+    t.click(x, y);
+    t.click(x, y);
+    t.frames(30);
+    t.check(get(&t) == after, format!("the double-click reset it ({:?})", get(&t)));
+    t.ctrl(Key::Z);
+    t.check(get(&t) == (-6.0, 0.5), format!("one Ctrl+Z gave the value before back ({:?})", get(&t)));
+    t.forget_clicks();
+    t.click(x, y);
+    t.frames(30);
+    t.check(get(&t) != (-6.0, 0.5) && get(&t) != after, format!("one click sets the value under it ({:?})", get(&t)));
+    t.ctrl(Key::Z);
+    t.check(get(&t) == (-6.0, 0.5), "and is one undo step");
+    // On the name bar it renames (the volume stays).
+    t.forget_clicks();
+    t.click(x, top + 24.0);
+    t.click(x, top + 24.0);
+    t.frames(2);
+    t.type_text("Lead");
+    t.press(Key::Enter);
+    t.frames(30);
+    t.check(t.project().tracks[0].name.ends_with("Lead") && get(&t) == (-6.0, 0.5), format!("a double-click on the name bar renamed: '{}' {:?}", t.project().tracks[0].name, get(&t)));
     t.finish();
 }

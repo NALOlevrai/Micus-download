@@ -1,28 +1,32 @@
-//! The Library, the body of the left panel: a Freesound search, a mini waveform and a listen for each result, and
-//! adding one to the song (drag it onto a track, or onto the blank song). Everything slow (search, previews, the
+//! What is listened to from the left panel, through one player: Freesound results (a mini waveform each, added to the song by
+//! a drag or Enter) and the other songs of the list (the last export, else a render cached outside the song folder). Everything slow (search, previews, the
 //! download of the kept sound) runs in a `Task`; the UI only polls them.
 //! A preview is fetched only for the rows on screen, kept decoded for the session, and played by a `Player`
 //! of its own (same audio-thread rules as the song's).
 
 use super::{player::{PlayState, Player}, theme::*, wave::fmt_time, App};
 use crate::core::{
-    decode,
+    decode, editor, encode, export,
     freesound::{self, Hit},
+    instrument::{bank::Bank, render},
     model::Project,
+    session,
     task::{Task, TaskCtl},
     Result,
 };
-use eframe::egui::{self, pos2, vec2, Align2, Key, Rect, Sense, Stroke, Ui};
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
+use eframe::egui::{self, pos2, vec2, Align2, Rect, Sense, Stroke, Ui};
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant, UNIX_EPOCH},
+};
 
 const ROW_H: f32 = 60.0;
-/// The row of the search field.
-const SEARCH_H: f32 = 44.0;
 const WAVE_H: f32 = 22.0;
 /// Previews fetched at the same time.
 const MAX_LOADS: usize = 3;
-/// Typing searches this long after the last key (Freesound is rate limited: no request per letter).
-const TYPING_PAUSE: f64 = 0.75;
 /// Downloaded files: a test writes a WAV in place of the mp3, so it never needs the network.
 const EXT: &str = if cfg!(test) { "wav" } else { "mp3" };
 
@@ -40,6 +44,14 @@ enum Preview {
     Skip,
 }
 
+/// What the panel plays: a Freesound result, or a song of the list (its folder, and when it was last worked on: an edited song
+/// is prepared again).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Heard {
+    Sound(u64),
+    Song(PathBuf, u64),
+}
+
 /// Where a kept sound goes once it is in the song's folder.
 pub struct Add {
     /// The track it goes into (`None`: a new track) and the frame, as asked when the sound was picked.
@@ -49,25 +61,24 @@ pub struct Add {
 }
 
 pub struct Sfx {
-    /// Ctrl+F: the search field takes the keyboard on the next frame.
-    pub focus: bool,
+    /// What `hits` was searched for.
     query: String,
-    /// When the query last changed and has not been searched yet.
-    typed: Option<f64>,
-    hits: Vec<Hit>,
-    searched: bool,
-    search: Option<Task<Vec<Hit>>>,
-    previews: HashMap<u64, Preview>,
+    pub hits: Vec<Hit>,
+    pub searched: bool,
+    pub search: Option<Task<Vec<Hit>>>,
+    previews: HashMap<Heard, Preview>,
     player: Player,
-    /// The result whose audio the player holds, and the one it is playing.
-    loaded: Option<u64>,
-    playing: Option<u64>,
+    /// What the player holds, and what it is playing.
+    loaded: Option<Heard>,
+    pub playing: Option<Heard>,
+    /// A song asked for while it is still being prepared, and from where (0..1).
+    pub wanted: Option<(Heard, f32)>,
     /// The kept sound being downloaded into the song's folder.
     pub adding: Option<(Task<PathBuf>, Add, Instant)>,
     /// The result being dragged, and where the pointer is.
-    drag: Option<Option<egui::Pos2>>,
+    pub drag: Option<Option<egui::Pos2>>,
     /// A result released this frame, and where.
-    dropped: Option<(Hit, egui::Pos2)>,
+    pub dropped: Option<(Hit, egui::Pos2)>,
     /// A failure was already said for this search.
     warned: bool,
     /// Tests: how many searches were started.
@@ -80,7 +91,7 @@ pub struct Sfx {
 
 impl Sfx {
     pub fn new(player: Player) -> Self {
-        Sfx { focus: false, query: String::new(), typed: None, hits: Vec::new(), searched: false, search: None, previews: HashMap::new(), player, loaded: None, playing: None, adding: None, drag: None, dropped: None, warned: false, #[cfg(test)] searches: 0, #[cfg(test)] rows: Vec::new() }
+        Sfx { query: String::new(), hits: Vec::new(), searched: false, search: None, previews: HashMap::new(), player, loaded: None, playing: None, wanted: None, adding: None, drag: None, dropped: None, warned: false, #[cfg(test)] searches: 0, #[cfg(test)] rows: Vec::new() }
     }
 
     /// Where a result is being dragged (the editor shows the drop point as it does for a file).
@@ -92,6 +103,21 @@ impl Sfx {
         self.player.set_device(device);
     }
 
+    pub fn stop(&mut self) {
+        self.wanted = None;
+        if self.playing.take().is_some() {
+            self.player.pause();
+        }
+    }
+
+    /// Where `what` is being listened to, 0..1 of its length.
+    pub fn progress(&self, what: &Heard) -> Option<f32> {
+        match self.previews.get(what) {
+            Some(Preview::Ready(l)) if self.playing.as_ref() == Some(what) => Some(self.player.pos() as f32 / l.frames.max(1) as f32),
+            _ => None,
+        }
+    }
+
     /// Tests: results without a search.
     #[cfg(test)]
     pub fn set_results(&mut self, hits: Vec<Hit>) {
@@ -101,7 +127,10 @@ impl Sfx {
 
     #[cfg(test)]
     pub fn is_playing(&self) -> Option<u64> {
-        self.playing
+        match self.playing {
+            Some(Heard::Sound(id)) => Some(id),
+            _ => None,
+        }
     }
 
     #[cfg(test)]
@@ -117,7 +146,7 @@ impl Sfx {
     /// Tests: where the player is, 0..1 of the result's length.
     #[cfg(test)]
     pub fn at(&self, id: u64) -> f32 {
-        match self.previews.get(&id) {
+        match self.previews.get(&Heard::Sound(id)) {
             Some(Preview::Ready(l)) => self.player.pos() as f32 / l.frames.max(1) as f32,
             _ => 0.0,
         }
@@ -126,12 +155,12 @@ impl Sfx {
     /// Tests: its preview came, or it has none (too long to listen to).
     #[cfg(test)]
     pub fn settled(&self, id: u64) -> bool {
-        self.ready(id) || matches!(self.previews.get(&id), Some(Preview::Skip))
+        self.ready(id) || matches!(self.previews.get(&Heard::Sound(id)), Some(Preview::Skip))
     }
 
     #[cfg(test)]
     pub fn ready(&self, id: u64) -> bool {
-        matches!(self.previews.get(&id), Some(Preview::Ready(_)))
+        matches!(self.previews.get(&Heard::Sound(id)), Some(Preview::Ready(_)))
     }
 }
 
@@ -181,34 +210,87 @@ fn add_job(h: &Hit, dir: &std::path::Path, ctl: &TaskCtl) -> Result<PathBuf> {
     Ok(file)
 }
 
+/// The cheapest true sound of the song in `dir`: its last export while nothing changed since, else a render of it kept in `cache`.
+/// The song folder is only read.
+fn song_job(dir: &Path, cache: &Path, ctl: &TaskCtl) -> Result<Loaded> {
+    let meta = session::meta(dir).unwrap_or_default();
+    let since = match meta.since {
+        0 => std::fs::metadata(dir.join(session::INDEX))?.modified()?,
+        ms => UNIX_EPOCH + Duration::from_millis(ms),
+    };
+    let fresh = meta.whole.filter(|f| std::fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|t| t >= since));
+    let file = match fresh {
+        Some(f) => f,
+        None => render_song(dir, cache, since.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()), ctl)?,
+    };
+    let src = decode::decode(&file, ctl)?;
+    Ok(Loaded { peaks: Vec::new(), frames: src.len(), project: Arc::new(Project::from_source(Arc::new(src))) })
+}
+
+fn render_song(dir: &Path, cache: &Path, stamp: u128, ctl: &TaskCtl) -> Result<PathBuf> {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    dir.hash(&mut h);
+    let song = format!("{:016x}-", h.finish());
+    let file = cache.join(format!("{song}{stamp}.wav"));
+    if file.is_file() {
+        return Ok(file);
+    }
+    let Some(saved) = session::restore(dir)? else { return crate::core::err("This song has nothing saved yet.") };
+    let mut p = saved.project;
+    for s in p.sounds() {
+        Bank::global().load(s.instrument()); // recorded instruments as they sound, if they are downloaded
+    }
+    editor::load_all(&mut p, &render::Ready::default(), &[], ctl)?;
+    std::fs::create_dir_all(cache)?;
+    // The older renders of this song go (ours, made from it: nothing is lost).
+    for old in std::fs::read_dir(cache)?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&song)) {
+        let _ = std::fs::remove_file(old.path());
+    }
+    encode::export(&p, 0..p.len(), encode::find("wav").expect("wav"), &export::encode_opts(&p), &file, ctl)?;
+    trim_cache(cache, CACHE_CAP, &file);
+    Ok(file)
+}
+
+/// The most the renders kept for listening take on disk.
+const CACHE_CAP: u64 = 500 << 20;
+
+/// Removes the oldest files of `cache` until they hold `cap` bytes at most; never `keep`, the one about to be played.
+fn trim_cache(cache: &Path, cap: u64, keep: &Path) {
+    let Ok(dir) = std::fs::read_dir(cache) else { return };
+    let mut files: Vec<_> = dir.flatten().filter_map(|e| e.metadata().ok().filter(|m| m.is_file()).and_then(|m| Some((m.modified().ok()?, m.len(), e.path())))).collect();
+    files.sort();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    for (_, len, path) in files {
+        if total <= cap {
+            break;
+        }
+        if path != keep && std::fs::remove_file(&path).is_ok() {
+            total -= len;
+        }
+    }
+}
+
 /// What a row says on hover.
 fn tip(h: &Hit) -> String {
     format!("{}\n{}\n{}", h.name, h.user, freesound::license_label(&h.license))
 }
 
 impl App {
-    /// Ctrl+F: the Library's search field ready (the panel unfolded).
-    pub(super) fn show_sounds(&mut self) {
-        if self.songs_hidden() {
-            self.show_songs();
-        }
-        self.sfx.focus = true;
-    }
-
-    fn sfx_search(&mut self) {
-        let query = self.sfx.query.trim().to_string();
+    /// Asks Freesound for `query` (nothing without a key). The same query is not asked twice.
+    pub(super) fn sfx_search(&mut self, query: &str) {
+        let query = query.trim().to_string();
         let key = self.settings.freesound_key.trim().to_string();
-        self.sfx.typed = None;
+        if query == self.sfx.query {
+            return;
+        }
         // A newer search (or an emptied field) replaces the older one: its answer is never read.
         if let Some(old) = self.sfx.search.take() {
             old.cancel();
         }
-        if query.is_empty() {
-            self.sfx.hits.clear();
-            self.sfx.searched = false;
-            return;
-        }
-        if key.is_empty() {
+        self.sfx.query = query.clone();
+        self.sfx.hits.clear();
+        self.sfx.searched = false;
+        if query.is_empty() || key.is_empty() {
             return;
         }
         #[cfg(test)]
@@ -231,6 +313,10 @@ impl App {
         if self.sfx.player.tick() {
             self.sfx.playing = None;
         }
+        // Never two sounds: the song's own playback (or a take) ends the listening.
+        if self.player.is_playing() || self.recording() {
+            self.sfx.stop();
+        }
         if let Some((h, pos)) = self.sfx.dropped.take() {
             self.sfx_dropped(&h, pos);
         }
@@ -240,7 +326,7 @@ impl App {
                 Ok(hits) => {
                     // shortcut: previews are kept for the session; past 60 of them only the new results keep theirs.
                     if self.sfx.previews.len() > 60 {
-                        self.sfx.previews.retain(|id, _| hits.iter().any(|h| h.id == *id));
+                        self.sfx.previews.retain(|k, _| matches!(k, Heard::Sound(id) if hits.iter().any(|h| h.id == *id)));
                     }
                     self.sfx.hits = hits;
                     self.sfx.searched = true;
@@ -248,16 +334,28 @@ impl App {
                 Err(e) => self.sfx_fail(&e),
             }
         }
-        let arrived: Vec<(u64, Result<Loaded>)> = self.sfx.previews.iter().filter_map(|(id, p)| match p {
-            Preview::Loading(t) => t.try_result().map(|r| (*id, r)),
+        let arrived: Vec<(Heard, Result<Loaded>)> = self.sfx.previews.iter().filter_map(|(id, p)| match p {
+            Preview::Loading(t) => t.try_result().map(|r| (id.clone(), r)),
             _ => None,
         }).collect();
         for (id, r) in arrived {
             match r {
-                Ok(l) => self.sfx.previews.insert(id, Preview::Ready(l)),
+                Ok(l) => {
+                    self.sfx.previews.insert(id.clone(), Preview::Ready(l));
+                    if let Some((_, from)) = self.sfx.wanted.take_if(|w| w.0 == id) {
+                        self.sfx_play(id, Some(from));
+                    }
+                }
                 Err(e) => {
-                    self.sfx_fail(&e);
-                    self.sfx.previews.insert(id, Preview::Skip)
+                    if self.sfx.wanted.take_if(|w| w.0 == id).is_some() {
+                        self.set_status(super::friendly(&e));
+                    }
+                    if matches!(id, Heard::Song(..)) {
+                        self.sfx.previews.remove(&id); // asked again by the next click
+                    } else {
+                        self.sfx_fail(&e);
+                        self.sfx.previews.insert(id, Preview::Skip);
+                    }
                 }
             };
         }
@@ -266,7 +364,7 @@ impl App {
         {
             let (_, add, _) = self.sfx.adding.take().unwrap();
             match r {
-                Ok(path) if self.has_sound() => self.insert_at(path, add.into, add.at, Some(add.name), true),
+                Ok(path) if self.has_sound() => self.insert_at(super::Insert { paths: vec![path], into: add.into, at: add.at, name: Some(add.name), level: true }),
                 Ok(path) => self.open_leveled(path),
                 Err(e) => self.error("Can't add this sound", &e),
             }
@@ -277,7 +375,7 @@ impl App {
     }
 
     /// Puts a result in the song: its hq preview goes into the song's folder, then in as a block (one undo step).
-    fn sfx_add(&mut self, h: &Hit, into: Option<u64>, at: u64) {
+    pub(super) fn sfx_add(&mut self, h: &Hit, into: Option<u64>, at: u64) {
         let Some(dir) = self.session.clone() else { return self.set_status("Open a song first.") };
         if self.busy() || self.recording() {
             return self.set_status("Wait for the current task to finish.");
@@ -285,30 +383,48 @@ impl App {
         if self.doc.as_ref().is_some_and(|d| d.find.is_some()) {
             return self.set_status("Click Done first.");
         }
-        if self.sfx.playing.take().is_some() {
-            self.sfx.player.pause();
-        }
+        self.sfx.stop();
         let hit = h.clone();
         let task = Task::spawn(format!("Adding {}", h.name), move |ctl| add_job(&hit, &dir, ctl));
         self.sfx.adding = Some((task, Add { into, at, name: sound_name(&h.name) }, Instant::now()));
     }
 
-    /// Plays `id` from `from` (0..1 of its length), or stops it.
-    pub(super) fn sfx_play(&mut self, id: u64, from: Option<f32>) {
-        let Some(Preview::Ready(l)) = self.sfx.previews.get(&id) else { return };
-        if from.is_none() && self.sfx.playing == Some(id) {
-            self.sfx.player.pause();
-            self.sfx.playing = None;
-            return;
+    /// Listens to the song in `dir` from `from` (0..1), preparing it first if need be.
+    pub(super) fn listen_song(&mut self, dir: PathBuf, stamp: u64, from: f32) {
+        self.sfx.stop();
+        let what = Heard::Song(dir.clone(), stamp);
+        if matches!(self.sfx.previews.get(&what), Some(Preview::Ready(_))) {
+            return self.sfx_play(what, Some(from));
+        }
+        self.player.pause();
+        if !self.sfx.previews.contains_key(&what) {
+            // One song's audio is kept at a time: the disk cache covers the way back.
+            self.sfx.previews.retain(|k, _| matches!(k, Heard::Sound(_)));
+            let cache = match &self.songs_root {
+                Some(r) if self.is_test() => r.with_file_name("listen"),
+                _ => crate::core::sys::local_dir().join("listen"),
+            };
+            self.sfx.previews.insert(what.clone(), Preview::Loading(Task::spawn("Preparing", move |ctl| song_job(&dir, &cache, ctl))));
+        }
+        self.sfx.wanted = Some((what, from));
+    }
+
+    /// Plays `what` from `from` (0..1 of its length); with no `from`, a playing one stops.
+    pub(super) fn sfx_play(&mut self, what: Heard, from: Option<f32>) {
+        let Some(Preview::Ready(l)) = self.sfx.previews.get(&what) else { return };
+        if from.is_none() && self.sfx.playing.as_ref() == Some(&what) {
+            return self.sfx.stop();
         }
         let (project, frames) = (l.project.clone(), l.frames);
-        if self.sfx.loaded != Some(id) {
+        self.player.pause();
+        self.sfx.wanted = None;
+        if self.sfx.loaded.as_ref() != Some(&what) {
             self.sfx.player.set_project(Some(project), &[]);
-            self.sfx.loaded = Some(id);
+            self.sfx.loaded = Some(what.clone());
         }
         let pos = (from.unwrap_or(0.0).clamp(0.0, 1.0) as f64 * frames as f64) as u64;
         match self.sfx.player.start(PlayState { pos: pos.min(frames.saturating_sub(1)), to: frames, looping: None, playing: true }) {
-            Ok(()) => self.sfx.playing = Some(id),
+            Ok(()) => self.sfx.playing = Some(what),
             Err(e) => {
                 self.sfx.playing = None;
                 self.set_status(e);
@@ -316,101 +432,59 @@ impl App {
         }
     }
 
-    /// The Library under its title row (`top`: where the search row starts): the search field, then the results.
-    pub(super) fn sfx_body(&mut self, ui: &mut Ui, full: Rect, top: f32) {
-        self.sfx.drag = None;
-        ui.painter().hline(full.x_range(), top + SEARCH_H - 0.5, Stroke::new(1.0, BORDER));
-        let id = ui.make_persistent_id("sfx-query");
-        let field = Rect::from_min_size(pos2(full.left() + PAD, top + (SEARCH_H - BUTTON_H) / 2.0), vec2(full.width() - 2.0 * PAD, BUTTON_H));
-        let edit = text_field(ui, id, &mut self.sfx.query).hint_text("Search").desired_width(field.width()).min_size(field.size());
-        let resp = ui.put(field, edit);
-        if std::mem::take(&mut self.sfx.focus) {
-            resp.request_focus();
-        }
-        if resp.changed() {
-            self.sfx.typed = Some(ui.input(|i| i.time));
-        }
-        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            self.sfx_search();
-        } else if let Some(at) = self.sfx.typed {
-            let left = at + TYPING_PAUSE - ui.input(|i| i.time);
-            if left > 0.0 {
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
-            } else {
-                self.sfx_search();
-            }
-        }
-
-        let list = Rect::from_min_max(pos2(full.left(), top + SEARCH_H), full.max);
-        if self.sfx.hits.is_empty() {
-            let text = if self.sfx.search.is_some() { "Searching…" } else if self.sfx.searched { "No result" } else { return };
-            ui.painter().text(list.left_top() + vec2(PAD, 16.0), Align2::LEFT_TOP, text, egui::FontId::proportional(12.0), FAINT);
+    /// One Freesound result among the search results: a click on its wave listens from there, on its name plays or stops it,
+    /// a drag takes it onto the song. `chosen`: Enter would add it.
+    pub(super) fn sfx_row(&mut self, ui: &mut Ui, h: &Hit, chosen: bool) {
+        let w = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click_and_drag());
+        if !ui.is_rect_visible(rect) {
             return;
         }
-        let hits = self.sfx.hits.clone();
-        #[cfg(test)]
-        self.sfx.rows.clear();
-        let mut child = ui.new_child(egui::UiBuilder::new().id_salt("sfx-list").max_rect(list));
-        child.set_clip_rect(list);
-        let mut drag = None;
-        let mut dropped: Option<(Hit, egui::Pos2)> = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for h in &hits {
-                let w = ui.available_width();
-                let (rect, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click_and_drag());
-                if !ui.is_rect_visible(rect) {
-                    continue;
-                }
-                self.sfx_want(h);
-                let playing = self.sfx.playing == Some(h.id);
-                let p = ui.painter();
-                if playing {
-                    p.rect_filled(rect, 0, SELECTED);
-                } else if resp.hovered() {
-                    p.rect_filled(rect, 0, HOVER_WASH);
-                }
-                let dur = p.text(pos2(rect.right() - PAD, rect.top() + 9.0), Align2::RIGHT_TOP, fmt_time(h.secs, 1), egui::FontId::proportional(12.0), FAINT);
-                let mut job = egui::text::LayoutJob::simple_singleline(h.name.clone(), semibold(13.0), TEXT);
-                job.wrap = egui::text::TextWrapping::truncate_at_width((dur.left() - 8.0 - (rect.left() + PAD)).max(20.0));
-                let name = p.layout_job(job);
-                p.galley(rect.left_top() + vec2(PAD, 9.0), name, TEXT);
-                let wave = Rect::from_min_size(rect.left_top() + vec2(PAD, 32.0), vec2(w - 2.0 * PAD, WAVE_H));
-                #[cfg(test)]
-                self.sfx.rows.push((h.id, rect, wave));
-                let progress = playing.then(|| match self.sfx.previews.get(&h.id) {
-                    Some(Preview::Ready(l)) => self.sfx.player.pos() as f32 / l.frames.max(1) as f32,
-                    _ => 0.0,
-                });
-                draw_wave(ui.painter(), wave, self.sfx.previews.get(&h.id), progress);
-
-                if resp.clicked() {
-                    match resp.interact_pointer_pos() {
-                        Some(pos) if wave.expand2(vec2(0.0, 4.0)).contains(pos) => self.sfx_play(h.id, Some((pos.x - wave.left()) / wave.width())),
-                        _ => self.sfx_play(h.id, None),
-                    }
-                }
-                if resp.dragged() {
-                    drag = Some((h.name.clone(), ui.ctx().pointer_latest_pos()));
-                }
-                if resp.drag_stopped() {
-                    dropped = ui.ctx().pointer_latest_pos().map(|p| (h.clone(), p));
-                }
-                if !resp.dragged() {
-                    resp.on_hover_text(tip(h));
-                }
-            }
-        });
-        // The release frame still shows the drop point: the song reads it on the next one (see `sfx_poll`).
-        self.sfx.drag = drag.as_ref().map(|d| d.1).or(dropped.as_ref().map(|d| Some(d.1)));
-        if let Some((name, Some(pos))) = drag {
-            let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("sfx-drag")));
-            let g = painter.layout_no_wrap(name, egui::FontId::proportional(12.0), TEXT);
-            let r = Rect::from_min_size(pos + vec2(12.0, 8.0), g.size() + vec2(14.0, 8.0));
-            painter.rect(r, RADIUS, POPUP, Stroke::new(1.0, MUTED), egui::StrokeKind::Inside);
-            painter.galley(r.min + vec2(7.0, 4.0), g, TEXT);
+        self.sfx_want(h);
+        let what = Heard::Sound(h.id);
+        let playing = self.sfx.playing.as_ref() == Some(&what);
+        let p = ui.painter();
+        if playing || chosen {
+            p.rect_filled(rect, 0, SELECTED);
+        } else if resp.hovered() {
+            p.rect_filled(rect, 0, HOVER_WASH);
         }
-        self.sfx.dropped = dropped;
+        let dur = p.text(pos2(rect.right() - PAD, rect.top() + 9.0), Align2::RIGHT_TOP, fmt_time(h.secs, 1), egui::FontId::proportional(12.0), FAINT);
+        let mut job = egui::text::LayoutJob::simple_singleline(h.name.clone(), semibold(13.0), TEXT);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((dur.left() - 8.0 - (rect.left() + PAD)).max(20.0));
+        let name = p.layout_job(job);
+        p.galley(rect.left_top() + vec2(PAD, 9.0), name, TEXT);
+        let wave = Rect::from_min_size(rect.left_top() + vec2(PAD, 32.0), vec2(w - 2.0 * PAD, WAVE_H));
+        #[cfg(test)]
+        self.sfx.rows.push((h.id, rect, wave));
+        let progress = playing.then(|| self.sfx.progress(&what).unwrap_or(0.0));
+        draw_wave(ui.painter(), wave, self.sfx.previews.get(&what), progress);
+
+        if resp.clicked() {
+            match resp.interact_pointer_pos() {
+                Some(pos) if wave.expand2(vec2(0.0, 4.0)).contains(pos) => self.sfx_play(what, Some((pos.x - wave.left()) / wave.width())),
+                _ => self.sfx_play(what, None),
+            }
+        }
+        // The release frame still shows the drop point: the song reads it on the next one (see `sfx_poll`).
+        if resp.dragged() {
+            let pos = ui.ctx().pointer_latest_pos();
+            self.sfx.drag = Some(pos);
+            if let Some(pos) = pos {
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("sfx-drag")));
+                let g = painter.layout_no_wrap(h.name.clone(), egui::FontId::proportional(12.0), TEXT);
+                let r = Rect::from_min_size(pos + vec2(12.0, 8.0), g.size() + vec2(14.0, 8.0));
+                painter.rect(r, RADIUS, POPUP, Stroke::new(1.0, MUTED), egui::StrokeKind::Inside);
+                painter.galley(r.min + vec2(7.0, 4.0), g, TEXT);
+            }
+        }
+        if resp.drag_stopped() {
+            self.sfx.dropped = ui.ctx().pointer_latest_pos().map(|p| (h.clone(), p));
+            self.sfx.drag = self.sfx.dropped.as_ref().map(|d| Some(d.1));
+        }
+        if !resp.dragged() {
+            resp.on_hover_text(tip(h));
+        }
     }
 
     /// A result was released at `pos`: over a track (or the ruler, or under the tracks) of the song it goes there.
@@ -430,15 +504,16 @@ impl App {
 
     /// A row is on screen: its preview is fetched (a few at a time), unless the sound is too long.
     fn sfx_want(&mut self, h: &Hit) {
-        if self.sfx.previews.contains_key(&h.id) {
+        let what = Heard::Sound(h.id);
+        if self.sfx.previews.contains_key(&what) {
             return;
         }
         let loading = self.sfx.previews.values().filter(|p| matches!(p, Preview::Loading(_))).count();
         if h.secs > freesound::MAX_LISTEN_SECS {
-            self.sfx.previews.insert(h.id, Preview::Skip);
+            self.sfx.previews.insert(what, Preview::Skip);
         } else if loading < MAX_LOADS {
             let hit = h.clone();
-            self.sfx.previews.insert(h.id, Preview::Loading(Task::spawn("Preview", move |ctl| preview_job(&hit, ctl))));
+            self.sfx.previews.insert(what, Preview::Loading(Task::spawn("Preview", move |ctl| preview_job(&hit, ctl))));
         }
     }
 }
@@ -471,5 +546,25 @@ fn draw_wave(p: &egui::Painter, r: Rect, preview: Option<&Preview>, progress: Op
         _ => {
             p.rect_filled(Rect::from_center_size(r.center(), vec2(r.width(), 4.0)), 2, BORDER_STRONG);
         }
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    #[test]
+    fn the_oldest_renders_go_first_and_never_the_one_to_play() {
+        let dir = std::env::temp_dir().join(format!("micus-listen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str, age: u64| {
+            let f = dir.join(n);
+            std::fs::write(&f, [0u8; 10]).unwrap();
+            let t = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            std::fs::File::options().write(true).open(&f).unwrap().set_modified(t).unwrap();
+            f
+        };
+        let (keep, old, new) = (file("keep", 300), file("old", 200), file("new", 100));
+        super::trim_cache(&dir, 20, &keep);
+        assert!(keep.is_file() && !old.is_file() && new.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

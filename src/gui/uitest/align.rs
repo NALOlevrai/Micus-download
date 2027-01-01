@@ -1,5 +1,6 @@
 //! The shared margins and heights of `theme.rs`, measured in what the main screens paint, at the three sizes of the shots.
 
+use egui_kittest::kittest::Queryable;
 use super::{audit::texts, Setup, T};
 use crate::gui::{sound_panel::ctl, theme::*, Dialog};
 use eframe::egui::{self, vec2, Rect};
@@ -54,15 +55,15 @@ fn the_side_panels_share_their_margins() {
                 let at = |id: &str| ctl(&t.a().ctx, id).unwrap_or_else(|| panic!("no {id}"));
                 let (name, star) = (at("name"), at("star"));
                 t.check(near(name.left(), panel.left() + PAD) && near(name.height(), CONTROL_H) && near(star.center().x, fold.x) && near(star.center().y, name.center().y), format!("{w}: the sound's button {name}, the star {star}"));
-                let main = text(&t, "Main", panel);
-                t.check(near(main.left(), panel.left() + PAD), format!("{w}: a section's title at the margin, {main}"));
+                let square = at("square");
+                t.check(near(square.left(), panel.left() + PAD) && near(square.right(), panel.right() - PAD), format!("{w}: the square between the margins, {square}"));
                 let head = text(&t, "Soft piano", Rect::from_min_size(panel.min, vec2(panel.width(), SIDE_HEAD_H)));
                 t.check(near(head.center().y, fold.y), format!("{w}: the track's name level with the icon, {head}"));
             }
             if !t.a().songs_hidden() {
                 let left = Rect::from_min_size(egui::pos2(0.0, panel.top()), vec2(crate::gui::songs_panel::WIDTH, h));
-                let (songs, song, lib, new) = (text(&t, "Songs", left), text(&t, "Night drive", left), text(&t, "Library", left), text(&t, "+  New", left));
-                t.check(near(song.left(), PAD) && near(lib.left(), PAD) && near(songs.center().y, fold.y) && near(new.center().y, fold.y), format!("{w}: Songs {songs}, a song {song}, Library {lib}, New {new}"));
+                let (songs, song, field, new) = (text(&t, "Songs", left), text(&t, "Night drive", left), text(&t, "Search", left), text(&t, "+  New", left));
+                t.check(near(song.left(), PAD) && near(songs.center().y, fold.y) && near(new.center().y, fold.y), format!("{w}: Songs {songs}, a song {song}, the search {field}, New {new}"));
             }
         }
     }
@@ -85,16 +86,13 @@ fn the_strip_is_symmetric_and_nothing_overlaps() {
             let strip = Rect::from_min_max(handle.left_bottom(), handle.right_bottom() + vec2(0.0, crate::gui::instruments::STRIP_H));
             let (first, last) = (t.a().instr.buttons[0], t.a().instr.buttons[3]);
             t.check(near(first.top() - strip.top(), strip.bottom() - last.bottom()) && near(first.left() - strip.left(), PAD), format!("{w}, input {i}: the list in the middle ({first}, {last} in {strip})"));
-            let (octave, scale, key) = (text(&t, "Octave", strip), text(&t, "Scale", strip), text(&t, "Key", strip));
-            t.check(near(octave.left(), scale.left()) && near(scale.left(), key.left()) && near(scale.center().y - octave.center().y, key.center().y - scale.center().y), format!("{w}, input {i}: the rows are even"));
-            // The boxes right of the labels: three rows, one height, one left edge, centred on their label.
-            let right: Vec<Rect> = boxes(&t).into_iter().filter(|b| strip.contains_rect(*b) && b.left() > scale.right() && b.height() > 20.0).collect();
-            for (label, n) in [(octave, 2), (scale, 1), (key, 1)] {
-                let row: Vec<&Rect> = right.iter().filter(|b| near(b.center().y, label.center().y)).collect();
-                t.check(row.len() == n && row.iter().all(|b| near(b.height(), CONTROL_H)) && near(row.iter().map(|b| b.right()).fold(0.0, f32::max), strip.right() - PAD), format!("{w}, input {i}: {row:?} on the row of {label}"));
-            }
+            // The block on the right: the scales on one row, the piano under them to the margin, Octave under both.
+            let of = |name: &str| t.h.get_by_label(name).rect();
+            let (major, minor, c, b, octave) = (of("Scale: Major"), of("Scale: Minor"), of("Key: C"), of("Key: B"), of("Octave"));
+            t.check(near(major.center().y, minor.center().y) && near(major.height(), minor.height()) && major.bottom() < c.top(), format!("{w}, input {i}: the scales on one row ({major}, {minor})"));
+            t.check(near(b.right(), strip.right() - PAD) && near(c.left(), octave.left()) && c.bottom() < octave.top() && strip.contains_rect(octave), format!("{w}, input {i}: the piano and Octave ({c}, {b}, {octave})"));
             let drawn = t.a().instr.pad_rects.iter().find(|r| r.0 == "drawing").expect("a drawing").1;
-            t.check(drawn.left() >= first.right() && drawn.right() <= octave.left(), format!("{w}, input {i}: the drawing between the list and the column ({:.0} wide)", drawn.width()));
+            t.check(drawn.left() >= first.right() && drawn.right() <= c.left(), format!("{w}, input {i}: the drawing between the list and the block ({:.0} wide)", drawn.width()));
             let cut: Vec<String> = texts(&t).into_iter().filter(|x| strip.contains(x.1.center()) && x.0.contains('…')).map(|x| x.0).collect();
             t.check(cut.is_empty(), format!("{w}, input {i}: no text cut {cut:?}"));
         }
@@ -127,19 +125,19 @@ fn the_sound_panel_folds_by_itself_in_a_narrow_window() {
     t.finish();
 }
 
-/// C10: with no Freesound key the Library is one line, and its button opens API keys. C12: beside REPLACE the name is read whole.
+/// C10: with no Freesound key the online sounds are one line, and its button opens API keys. C12: beside REPLACE the name is read whole.
 #[test]
-fn the_library_without_a_key_is_one_line_and_the_name_beside_replace_is_whole() {
+fn the_online_sounds_without_a_key_are_one_line_and_the_name_beside_replace_is_whole() {
     let all = Rect::EVERYTHING;
     let mut t = shot("align-nokey", "sounds-nokey", true);
-    let (library, key, bottom) = (text(&t, "Library", all), text(&t, "Freesound key", all), t.a().ctx.content_rect().bottom());
+    let (library, key, bottom) = (text(&t, "Online sounds", all), text(&t, "Freesound key", all), t.a().ctx.content_rect().bottom());
     t.check(near(library.center().y, key.center().y) && library.top() > bottom - 48.0 && library.bottom() < bottom, format!("one line at the bottom: {library}, {key}, the panel ends at {bottom}"));
     t.click(key.center().x, key.center().y);
     t.check(t.a().settings_win.as_ref().is_some_and(|w| w.tab == crate::gui::settings_win::Tab::Keys), "the button opens API keys");
     t.app().settings_win = None;
     t.app().settings.freesound_key = "key".into();
     t.frames(4);
-    t.check(text(&t, "Library", all).top() < bottom - 150.0, "with a key it is open");
+    t.check(!super::audit::shows(&t, "Online sounds"), "with a key the line goes");
 
     let mut t2 = shot("align-replace", "save-replace", false);
     t2.h.set_size(vec2(760.0, 440.0));
@@ -198,24 +196,6 @@ fn the_windows_share_their_margins() {
     let title = text(&t, "Settings", Rect::from_min_max(egui::pos2(300.0, 100.0), all.max));
     t.check(near(a.width(), 420.0) && near(b.width(), 420.0) && near(a.right(), title.left() + 568.0), format!("the two device boxes, to the edge of the window: {a}, {b}"));
     t.finish();
-}
-
-/// The batch window at the smallest size: the names of a series can be told apart, before and during a run, and no text leaves the table.
-#[test]
-fn the_batch_table_holds_its_texts() {
-    for (name, state, whole) in [("align-batch", "batch-setup", true), ("align-batch-run", "batch-running", false)] {
-        let mut t = shot(name, state, false);
-        t.h.set_size(vec2(760.0, 440.0));
-        t.frames(4);
-        let table = boxes(&t).into_iter().find(|b| near(b.width(), 330.0) && b.height() > 200.0).expect("the table");
-        let inside: Vec<(String, Rect)> = texts(&t).into_iter().skip_while(|x| x.0 != "Batch").filter(|x| table.contains(x.1.left_center())).collect();
-        t.check(inside.len() > 8 && inside.iter().all(|x| x.1.right() <= table.right() - 4.0), format!("{state}: every text inside {table}: {inside:?}"));
-        let mut names: Vec<&String> = inside.iter().map(|x| &x.0).filter(|n| n.contains("ep1")).collect();
-        let n = names.len();
-        names.dedup();
-        t.check(n == 5 && names.len() == 5 && (!whole || names.iter().all(|n| !n.contains('…'))), format!("{state}: five different names {names:?}"));
-        t.finish();
-    }
 }
 
 /// The part above a pinned section ends after a whole row of knobs.

@@ -15,7 +15,7 @@ use crate::core::{
     model::{Block, Project, Track},
     peaks,
 };
-use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, FontId, Mesh, PointerButton, Rect, RichText, Sense, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, CursorIcon, FontId, Mesh, PointerButton, Rect, RichText, Sense, Stroke, Ui};
 use std::{collections::HashMap, ops::Range};
 
 /// Right inset of the time axis (mockup).
@@ -220,16 +220,30 @@ pub struct Wave {
     pub edge: Option<(usize, usize, bool)>,
     /// Width of the time axis in points, from the last frame.
     pub(crate) width: f32,
-    /// The missing block (track, block) the right-click menu is open for.
-    pub menu: Option<(usize, usize)>,
+    /// What the right-click menu is open for.
+    pub menu: Option<Target>,
+    /// The canvas's response of this frame, for its right-click menu.
+    pub resp: Option<egui::Response>,
+    /// The shortcuts the bubble shows.
+    pub shortcuts: std::collections::BTreeMap<String, Vec<String>>,
     /// The right-click bubble of a block.
     pub bubble: Option<Bubble>,
     /// A take is starting (project rate, frame): the view opens to 30 s on the next layout if it shows less than 10 s.
     take_open: Option<(u32, u64)>,
+    /// Set by the window each frame.
+    pub ghost: Option<Ghost>,
     /// Where the sound panel is (set by the window each frame): a block let go there is not moved but becomes the sound.
     pub sound_rect: Rect,
     /// A block is being dragged over the sound panel.
     pub over_sound: bool,
+}
+
+/// A phrase played without recording, waiting to be kept: (start, length, key) of its notes from `at`.
+pub struct Ghost {
+    pub track: usize,
+    pub at: u64,
+    pub len: u64,
+    pub notes: Vec<(u64, u64, u8)>,
 }
 
 /// A take being recorded, drawn from its live bins over the block that stands in for it.
@@ -256,7 +270,18 @@ pub struct Regions<'a> {
 /// Regions narrower than this still show and take clicks at this width.
 const MIN_REGION_PX: f32 = 12.0;
 
+/// What a right click was on, when it is not a block's bubble.
+#[derive(Clone, Copy)]
+pub enum Target {
+    Ruler,
+    Timeline,
+    /// A block whose file is missing: (track, block).
+    Missing(usize, usize),
+}
+
 pub enum Event {
+    /// The ghost block's button.
+    Keep,
     /// The playhead was moved by a click (playback seeks there).
     Seek(u64),
     /// A detected region was clicked.
@@ -273,9 +298,6 @@ pub enum Event {
     BlockToSound { track: usize, idx: usize },
     /// A header control (selection is handled here).
     Track(TrackEvent),
-    /// Right-click menu of a missing block: pick the file again, or drop the block.
-    Locate { track: usize, idx: usize },
-    RemoveBlock { track: usize, idx: usize },
     /// The bubble of several blocks, `picks` (track, index), asks for `act` on all of them.
     Bubble { picks: Vec<(usize, usize)>, act: bubble::Act },
     /// The bubble of block `idx` of track `track` asks for `act`.
@@ -284,7 +306,7 @@ pub enum Event {
 
 impl Wave {
     pub fn new(view: View) -> Self {
-        Wave { view, free: false, before_whole: None, away: false, sel: Vec::new(), zone: None, playhead: 0, track: 0, heads: Headers::default(), heights: HashMap::new(), drop_into: None, scroll_y: 0.0, seen: 0, zoom_at: None, area: Rect::NOTHING, drag: Drag::None, edge: None, width: 0.0, menu: None, bubble: None, take_open: None, sound_rect: Rect::NOTHING, over_sound: false }
+        Wave { view, free: false, before_whole: None, away: false, sel: Vec::new(), zone: None, playhead: 0, track: 0, heads: Headers::default(), heights: HashMap::new(), drop_into: None, scroll_y: 0.0, seen: 0, zoom_at: None, area: Rect::NOTHING, drag: Drag::None, edge: None, width: 0.0, menu: None, resp: None, shortcuts: Default::default(), bubble: None, take_open: None, sound_rect: Rect::NOTHING, over_sound: false, ghost: None }
     }
 
     /// Index of the selected track in `p`.
@@ -686,20 +708,28 @@ impl Wave {
                 events.push(Event::Seek(at));
             }
         }
-        // A missing block has its own menu (the mockup's Locate file… / Remove block).
+        // A right-click: a block opens its bubble (and is selected, like after a click), a missing one has its own menu,
+        // and so have the ruler and the empty timeline (`App::canvas_menus` draws them).
         if resp.secondary_clicked() {
-            self.menu = pointer.and_then(|p| {
-                let t = lane_at(p.y)?;
-                let b = project.tracks[t].blocks.iter().position(|b| x_of(b.offset as f64) <= p.x && p.x < x_of(b.end() as f64))?;
-                project.tracks[t].blocks[b].source.is_missing().then_some((t, b))
-            });
-            // Any other block opens its bubble (and is selected, like after a click); anywhere else a right-click closes it.
+            let hit = pointer.filter(|p| !in_ruler(*p)).and_then(block_at);
+            let missing = hit.filter(|&(t, b)| project.tracks[t].blocks[b].source.is_missing());
+            self.menu = match (pointer, missing, hit) {
+                (Some(p), _, _) if in_ruler(p) => Some(Target::Ruler),
+                (_, Some((t, b)), _) => Some(Target::Missing(t, b)),
+                (Some(p), None, None) => {
+                    if let Some(t) = lane_at(p.y) {
+                        self.pick(project, t);
+                    }
+                    Some(Target::Timeline)
+                }
+                _ => None,
+            };
             self.bubble = None;
-            if self.menu.is_none()
+            if missing.is_none()
                 && can_edit
                 && regions.is_none()
-                && let Some(p) = pointer.filter(|p| !in_ruler(*p))
-                && let Some((t, b)) = block_at(p)
+                && let Some((t, b)) = hit
+                && let Some(p) = pointer
             {
                 let blk = &project.tracks[t].blocks[b];
                 let picked = selected_blocks(project, &self.sel);
@@ -709,25 +739,25 @@ impl Wave {
                     let rest = picked.iter().filter(|&&x| x != (t, b)).map(|&(t, i)| (project.tracks[t].id, project.tracks[t].blocks[i].offset));
                     self.bubble = Some(Bubble::many(project, std::iter::once(first).chain(rest).collect()));
                 } else {
-                    self.pick(project, t);
-                    self.sel = vec![(project.tracks[t].id, blk.offset..blk.end())];
-                    self.bubble = Some(Bubble::new(project, project.tracks[t].id, blk.offset));
+                    // Inside the selection it stays: Cut, Trim and the clean-ups are for that part, not the whole block.
+                    let (id, at) = (project.tracks[t].id, frame_at(p.x));
+                    let held = self.sel.iter().any(|s| s.0 == id && s.1.contains(&at));
+                    if held {
+                        self.track = id;
+                    } else {
+                        self.pick(project, t);
+                        self.sel = vec![(id, blk.offset..blk.end())];
+                    }
+                    let mut bubble = Bubble::new(project, id, blk.offset);
+                    bubble.part = held && self.sel != [(id, blk.offset..blk.end())];
+                    self.bubble = Some(bubble);
+                }
+                if let Some(bub) = &mut self.bubble {
+                    bub.clicked_at = frame_at(p.x);
                 }
             }
         }
-        if let Some((track, idx)) = self.menu {
-            resp.context_menu(|ui| {
-                ui.set_min_width(150.0);
-                if ui.add_enabled(can_edit, egui::Button::new("Locate file…")).clicked() {
-                    events.push(Event::Locate { track, idx });
-                    ui.close();
-                }
-                if ui.add_enabled(can_edit, egui::Button::new("Remove block")).clicked() {
-                    events.push(Event::RemoveBlock { track, idx });
-                    ui.close();
-                }
-            });
-        }
+        self.resp = Some(resp.clone());
         // Middle-button drag pans the view, like a hand.
         let panning = resp.dragged_by(PointerButton::Middle);
         if panning {
@@ -915,6 +945,34 @@ impl Wave {
             events.push(Event::Block { track, idx, act: bubble::Act::End });
         }
         let in_bubble = self.bubble.as_ref().zip(ui.input(|i| i.pointer.hover_pos())).is_some_and(|(b, p)| b.covers(p));
+        if let Some(g) = self.ghost.as_ref().filter(|g| g.track < n) {
+            let r = Rect::from_x_y_ranges(x_of(g.at as f64)..=x_of((g.at + g.len) as f64), lane_y(g.track) + 3.0..=lane_y(g.track) + lane_h(g.track) - 3.0);
+            let color = theme::track(project.tracks[g.track].color);
+            let p = ui.painter_at(lanes);
+            p.rect_filled(r, 4, color.gamma_multiply(0.12));
+            let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+            p.extend(egui::Shape::dashed_line(&corners, egui::Stroke::new(1.5, color), 5.0, 4.0));
+            let (lo, hi) = g.notes.iter().fold((127, 0), |(lo, hi), n| (lo.min(n.2), hi.max(n.2)));
+            let band = r.shrink2(vec2(2.0, r.height() * 0.22));
+            for &(start, len, key) in &g.notes {
+                let y = band.bottom() - (key.saturating_sub(lo)) as f32 / (hi.saturating_sub(lo)).max(12) as f32 * band.height();
+                p.hline(x_of((g.at + start) as f64)..=x_of((g.at + start + len) as f64).max(x_of((g.at + start) as f64) + 3.0), y - 6.0, egui::Stroke::new(3.0, color.gamma_multiply(0.75)));
+            }
+            let secs = (g.len as f64 / project.sample_rate.max(1) as f64).ceil() as u64;
+            p.text(r.right_bottom() - vec2(10.0, 16.0), egui::Align2::RIGHT_CENTER, format!("{}:{:02}", secs / 60, secs % 60), egui::FontId::proportional(12.0), TEXT_QUIET);
+            // The button stays in view, and whole even on a block shorter than it.
+            let b = Rect::from_min_size(pos2((r.left() + 8.0).max(x0 + 4.0), r.bottom() - 30.0), vec2(110.0, 26.0));
+            let keep = ui.interact(b.intersect(lanes), ui.make_persistent_id("keep"), egui::Sense::click());
+            keep.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Keep"));
+            p.rect_filled(b, 5, if keep.hovered() { theme::mix(color, Color32::WHITE, 0.2) } else { color });
+            p.text(b.left_center() + vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, "Keep", semibold(14.0), dark(color));
+            let enter = Rect::from_min_size(pos2(b.right() - 56.0, b.top() + 5.0), vec2(48.0, 16.0));
+            p.rect_filled(enter, 3, egui::Color32::from_black_alpha(40));
+            p.text(enter.center(), egui::Align2::CENTER_CENTER, "Enter", egui::FontId::proportional(11.0), dark(color));
+            if keep.clicked() {
+                events.push(Event::Keep);
+            }
+        }
         if ui.rect_contains_pointer(rect) && !in_bubble {
             self.wheel(ui, x0, view_len, project.sample_rate, max_scroll);
         }
@@ -936,7 +994,7 @@ impl Wave {
                 let b = project.tracks[t].blocks.iter().find(|b| b.offset == bub.offset)?;
                 Some(Rect::from_min_max(pos2(x_of(b.offset as f64), lane_y(t)), pos2(x_of(b.end() as f64), lane_y(t) + lane_h(t))).intersect(lanes))
             });
-            let shown = bub.show(ui.ctx(), project, at.unwrap_or(Rect::NOTHING), can_edit);
+            let shown = bub.show(ui.ctx(), project, at.unwrap_or(Rect::NOTHING), can_edit, &self.shortcuts);
             // Read now: an act that closes the bubble still knows its blocks.
             let picks = bub.picks(project);
             events.extend(shown.acts.into_iter().map(|(track, idx, act)| if picks.len() > 1 { Event::Bubble { picks: picks.clone(), act } } else { Event::Block { track, idx, act } }));
@@ -1054,7 +1112,7 @@ impl Wave {
                 lp.rect_filled(lane, 0, TEXT.gamma_multiply(0.035));
             }
             lp.hline(lane.x_range(), lane.bottom() - 0.5, Stroke::new(1.0, SEPARATOR));
-            let fade = |c: Color32| if project.audible(i) { c } else { c.gamma_multiply(0.38) };
+            let fade = |c: Color32| if project.audible(i) { c } else { theme::mix(c, CANVAS, 0.62) };
             let col = theme::track(track.color);
             let (b_top, b_bot) = (top + 2.0, top + h - 3.0);
             let wave_top = b_top + BLOCK_STRIP_H;
@@ -1062,7 +1120,8 @@ impl Wave {
                 let (bx0, bx1) = (x_of(b.offset as f64), x_of(b.end() as f64));
                 if visible(&(bx0..bx1)) {
                     let dot = handle_x(b, false).filter(|_| b.notes().is_none() && !b.source.is_missing());
-                    draw_block_box(&lp, Rect::from_x_y_ranges(bx0..=bx1, b_top..=b_bot), b, x0, dot, col, fade);
+                    let selected = regions.is_none() && sel.iter().any(|s| s.0 == track.id && s.1.start <= b.offset && s.1.end >= b.end());
+                    draw_block_box(&lp, Rect::from_x_y_ranges(bx0..=bx1, b_top..=b_bot), b, x0, dot, col, selected, fade);
                 }
             }
             // The selected blocks of this lane, left to right.
@@ -1073,7 +1132,9 @@ impl Wave {
                 Some(rg) => rg.ranges.iter().zip(rg.on).filter(|((t, _), on)| (*t == i || *t == EVERY_TRACK) && **on).map(|((_, r), _)| region_x(r)).filter(visible).collect(),
                 None => mine.clone(),
             };
-            for s in &mine {
+            // A selected time that is not just one block is washed and edged (a whole block says it with its own colours).
+            let partial: Vec<Range<f32>> = sel.iter().filter(|s| s.0 == track.id && !track.blocks.iter().any(|b| s.1 == (b.offset..b.end()))).map(|s| x_of(s.1.start as f64)..x_of(s.1.end as f64)).collect();
+            for s in &partial {
                 lp.rect_filled(Rect::from_x_y_ranges(s.start.max(x0)..=s.end.min(rect.right()), wave_top..=lane.bottom() - 1.0), 0, col.gamma_multiply(0.2));
             }
             if let Some(rg) = &regions {
@@ -1096,11 +1157,14 @@ impl Wave {
             } else {
                 vec![(None, wave_top..b_bot)]
             };
+            let (plain, lit) = (theme::block_tones(col, false), theme::block_tones(col, true));
+            let waves = (plain.wave.map(fade), lit.wave.map(fade));
             let colors = (fade(col), theme::light(col));
+            let notes = (fade(plain.note), fade(lit.note));
             for (ch, ys) in &rows {
                 let y_of = wave_y(ys.clone());
                 if fpp >= 1.0 {
-                    draw_columns(&lp, track, x0, self.width, start, fpp, &y_of, colors, &picked, *ch);
+                    draw_columns(&lp, track, x0, self.width, start, fpp, &y_of, waves, &picked, *ch);
                 } else {
                     draw_samples(&lp, track, x0, self.width, start, fpp, &y_of, colors, &picked, ys.clone(), *ch);
                 }
@@ -1111,7 +1175,7 @@ impl Wave {
                     }
                 }
             }
-            draw_notes(&lp, track, x0, self.width, start, fpp, wave_top..b_bot, colors, &picked);
+            draw_notes(&lp, track, x0, self.width, start, fpp, wave_top..b_bot, notes, &picked);
             // A cut: two blocks that touch get a dark seam, over the waveform, so they do not read as one.
             for pair in track.blocks.windows(2).filter(|w| w[0].end() == w[1].offset) {
                 let (xl, x, xr) = (x_of(pair[0].offset as f64), x_of(pair[1].offset as f64), x_of(pair[1].end() as f64));
@@ -1157,7 +1221,7 @@ impl Wave {
             {
                 draw_bracket(&lp, x_of(if left { b.offset } else { b.end() } as f64), left, b_top + BLOCK_STRIP_H, b_bot);
             }
-            for x in mine.iter().flat_map(|s| [s.start, s.end]) {
+            for x in partial.iter().flat_map(|s| [s.start, s.end]) {
                 lp.vline(x, wave_top..=lane.bottom() - 1.0, Stroke::new(1.0, col));
             }
             if let Some(l) = live.as_ref().filter(|l| l.track == i) {
@@ -1211,13 +1275,14 @@ impl Wave {
         if let (Some(held), Some(pt)) = (&floating, pointer.filter(|p| lanes.contains(*p))) {
             let (b, col) = (&held.blocks[0], theme::track(held.color));
             let r = Rect::from_x_y_ranges(x_of(b.offset as f64)..=x_of(b.end() as f64), pt.y - BLOCK_STRIP_H / 2.0..=pt.y - BLOCK_STRIP_H / 2.0 + FLOAT_H);
-            draw_block_box(&lp, r, b, x0, None, col, |c| c);
+            draw_block_box(&lp, r, b, x0, None, col, false, |c| c);
             if fpp >= 1.0 {
                 let y_of = wave_y(r.top() + BLOCK_STRIP_H..r.bottom());
-                draw_columns(&lp, held, x0, self.width, start, fpp, &y_of, (col, col), &[], None);
+                let waves = theme::block_tones(col, false).wave;
+                draw_columns(&lp, held, x0, self.width, start, fpp, &y_of, (waves, waves), &[], None);
             }
             draw_notes(&lp, held, x0, self.width, start, fpp, r.top() + BLOCK_STRIP_H..r.bottom(), (col, col), &[]);
-            lp.rect_stroke(r, 2, Stroke::new(1.0, col), egui::StrokeKind::Outside);
+            lp.rect_stroke(r, BLOCK_RADIUS, Stroke::new(1.0, col), egui::StrokeKind::Outside);
         }
         if let Some(s) = slot {
             p.with_clip_rect(Rect::from_min_max(pos2(rect.left(), lanes.top()), rect.max)).hline(rect.x_range(), lane_y(s), Stroke::new(2.0, TEXT));
@@ -1316,11 +1381,18 @@ fn wave_y(ys: Range<f32>) -> impl Fn(f32) -> f32 {
     move |v| mid - v.clamp(-1.0, 1.0) * half
 }
 
-/// A block's background and its top strip with the file name.
-fn draw_block_box(p: &egui::Painter, r: Rect, b: &Block, x0: f32, dot: Option<f32>, col: Color32, fade: impl Fn(Color32) -> Color32) {
-    p.rect_filled(r, 0, fade(BLOCK_BG));
+/// A block's rounded background and its title band with the file name, in the track's colour `col`.
+#[allow(clippy::too_many_arguments)]
+fn draw_block_box(p: &egui::Painter, r: Rect, b: &Block, x0: f32, dot: Option<f32>, col: Color32, selected: bool, fade: impl Fn(Color32) -> Color32) {
+    let tones = theme::block_tones(col, selected);
+    // A block far wider than the screen: its corners stay precise just outside it.
+    let r = Rect::from_x_y_ranges(r.left().max(p.clip_rect().left() - 8.0)..=r.right().min(p.clip_rect().right() + 8.0), r.y_range());
+    p.rect_filled(r, BLOCK_RADIUS, fade(tones.body));
     let strip = Rect::from_min_size(r.min, vec2(r.width(), BLOCK_STRIP_H));
-    p.rect_filled(strip, 0, fade(BLOCK_STRIP));
+    p.rect_filled(strip, CornerRadius { nw: BLOCK_RADIUS, ne: BLOCK_RADIUS, sw: 0, se: 0 }, fade(tones.band));
+    if selected {
+        p.rect_stroke(r, BLOCK_RADIUS, Stroke::new(1.5, fade(theme::block_edge(col))), egui::StrokeKind::Inside);
+    }
     if b.source.is_missing() {
         // No waveform: a hatched body with a red dashed edge, and "Missing" at the right of the strip.
         let body = Rect::from_min_max(pos2(r.left(), strip.bottom()), r.max);
@@ -1342,7 +1414,7 @@ fn draw_block_box(p: &egui::Painter, r: Rect, b: &Block, x0: f32, dot: Option<f3
         let name = b.label();
         let mut label_x = strip.left().max(x0) + 8.0;
         // Cut with "…" before the strip's right edge (the seam, when another block follows).
-        let font = FontId::proportional(11.0);
+        let font = semibold(11.0);
         let width = |s: &str| p.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE).size().x;
         // A name the fade handle's dot would cover starts after it.
         if let Some(d) = dot.filter(|d| *d + 4.0 > label_x && *d - 4.0 < label_x + width(&name)) {
@@ -1358,9 +1430,9 @@ fn draw_block_box(p: &egui::Painter, r: Rect, b: &Block, x0: f32, dot: Option<f3
         }
         let tag_x = label_x + width(&name) + 6.0;
         let clip = strip.shrink2(vec2(4.0, 0.0)).intersect(p.clip_rect());
-        p.with_clip_rect(clip).text(pos2(label_x, strip.center().y), egui::Align2::LEFT_CENTER, name, font, fade(BLOCK_LABEL));
+        p.with_clip_rect(clip).text(pos2(label_x, strip.center().y), egui::Align2::LEFT_CENTER, name, font, fade(tones.name));
         if b.fx.as_ref().is_some_and(|f| !f.is_empty()) && tag_x + 14.0 < strip.right() {
-            p.with_clip_rect(clip).text(pos2(tag_x, strip.center().y), egui::Align2::LEFT_CENTER, "fx", semibold(11.0), fade(col));
+            p.with_clip_rect(clip).text(pos2(tag_x, strip.center().y), egui::Align2::LEFT_CENTER, "fx", semibold(11.0), fade(tones.name.gamma_multiply(0.7)));
         }
     }
 }
@@ -1382,7 +1454,7 @@ fn dashed_rect(p: &egui::Painter, r: Rect, color: Color32) {
 
 /// One vertical bar per pixel column from the peak columns of each visible block.
 #[allow(clippy::too_many_arguments)]
-fn draw_columns(p: &egui::Painter, track: &Track, x0: f32, width: f32, start: f64, fpp: f64, y_of: &dyn Fn(f32) -> f32, (base, hot): (Color32, Color32), picked: &[Range<f32>], ch: Option<usize>) {
+fn draw_columns(p: &egui::Painter, track: &Track, x0: f32, width: f32, start: f64, fpp: f64, y_of: &dyn Fn(f32) -> f32, (base, hot): ([Color32; 3], [Color32; 3]), picked: &[Range<f32>], ch: Option<usize>) {
     let mut mesh = Mesh::default();
     let view_end = start + width as f64 * fpp;
     for b in &track.blocks {
@@ -1399,20 +1471,23 @@ fn draw_columns(p: &egui::Painter, track: &Track, x0: f32, width: f32, start: f6
         let f0 = (start + px0 * fpp).max(b.offset as f64) as u64;
         let f1 = ((start + px1 * fpp) as u64).min(b.end()).max(f0 + 1);
         let block = Track::new("", vec![b.clone()]);
-        for (j, (mn, mx)) in peaks::columns(&block, f0..f1, n, ch).into_iter().enumerate() {
+        let tones = peaks::columns(&block, f0..f1, n, ch, true);
+        for (j, ((mn, mx), (mid, high))) in peaks::columns(&block, f0..f1, n, ch, false).into_iter().zip(tones).enumerate() {
             let x = x0 + px0 as f32 + j as f32;
             let frame = start + (px0 + j as f64 + 0.5) * fpp;
-            let mut color = if in_ranges(picked, x + 0.5) { hot } else { base };
-            if tail_at.is_some_and(|t| frame >= t) {
-                color = color.gamma_multiply(0.45);
-            }
+            let colors = if in_ranges(picked, x + 0.5) { hot } else { base };
+            let dim = |c: Color32| if tail_at.is_some_and(|t| frame >= t) { c.gamma_multiply(0.45) } else { c };
             let g = if env.is_flat() { 1.0 } else { env.at((frame - b.offset as f64) as i64) };
-            column(&mut mesh, x, mn * g, mx * g, color, y_of);
+            column(&mut mesh, x, mn * g, mx * g, dim(colors[0]), y_of);
+            // Inside it, what stays without the lows, then the highs.
+            for (peak, color) in [(-mid, colors[1]), (high, colors[2])] {
+                column(&mut mesh, x, mn.max(-peak).min(mx) * g, mx.min(peak).max(mn) * g, dim(color), y_of);
+            }
         }
         if let Some(t) = tail_at.filter(|t| (s..e).contains(t)) {
             let x = x0 + ((t - start) / fpp) as f32;
             let pts = [pos2(x, y_of(1.0)), pos2(x, y_of(-1.0))];
-            p.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.0, base.gamma_multiply(0.7)), 3.0, 3.0));
+            p.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.0, base[1].gamma_multiply(0.7)), 3.0, 3.0));
         }
     }
     p.add(mesh);

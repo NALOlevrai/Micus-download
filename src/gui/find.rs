@@ -190,19 +190,19 @@ impl Find {
         }
         match self.kind {
             Kind::Silences => {
-                let v = &mut s.silence;
+                let (v, d) = (&mut s.silence, crate::core::settings::Settings::default());
                 ui.label(RichText::new("Threshold").color(TEXT_QUIET));
-                value(ui, &mut v.threshold_db, -70.0..=-20.0, 1.0, 0, " dB");
+                value(ui, &mut v.threshold_db, -70.0..=-20.0, d.silence.threshold_db, 1.0, 0, " dB");
                 ui.add_space(gap);
                 ui.label(RichText::new("Min length").color(TEXT_QUIET));
-                value(ui, &mut v.min_secs, 0.1..=2.0, 0.1, 1, " s");
+                value(ui, &mut v.min_secs, 0.1..=2.0, d.silence.min_secs, 0.1, 1, " s");
                 ui.add_space(gap);
                 checkbox(ui, &mut v.keep_pause, if narrow { "Keep pause" } else { "Keep a short pause" });
-                ui.add_enabled_ui(v.keep_pause, |ui| value(ui, &mut v.pause_secs, 0.1..=2.0, 0.1, 1, " s"));
+                ui.add_enabled_ui(v.keep_pause, |ui| value(ui, &mut v.pause_secs, 0.1..=2.0, d.silence.pause_secs, 0.1, 1, " s"));
             }
             Kind::Clicks => {
                 ui.label(RichText::new("Sensitivity").color(TEXT_QUIET));
-                value(ui, &mut s.click_sensitivity, 0.0..=100.0, 1.0, 0, " %");
+                value(ui, &mut s.click_sensitivity, 0.0..=100.0, crate::core::settings::Settings::default().click_sensitivity, 1.0, 0, " %");
             }
         }
     }

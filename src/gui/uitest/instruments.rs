@@ -36,11 +36,35 @@ fn press(t: &mut T, id: &str) {
     t.click(c.x, c.y);
 }
 
-/// Opens the list of sounds, types `search` and clicks the line `id` ("sound:Violin", "raw:Violin").
-fn pick(t: &mut T, search: &str, id: &str) {
+/// Opens the list of sounds, brings the line `id` ("sound:Violin", "raw:Violin") in sight by its family and the wheel, clicks it and
+/// closes the list.
+fn pick(t: &mut T, family: &str, id: &str) {
     press(t, "name");
-    type_text(t, search);
+    let seen = |t: &T, id: &str| {
+        let panel = t.a().instr.panel;
+        ctl(&t.a().ctx, id).is_some_and(|r| r.top() > panel.top() + 80.0 && r.bottom() < panel.bottom() - 70.0)
+    };
+    let scroll_to = |t: &mut T, id: &str| {
+        for _ in 0..200 {
+            if seen(t, id) {
+                break;
+            }
+            let p = t.a().instr.panel.center();
+            let up = ctl(&t.a().ctx, id).is_some_and(|r| r.top() < p.y);
+            t.wheel(p.x, p.y, if up { 2.0 } else { -2.0 }, Modifiers::NONE);
+            t.frames(8);
+        }
+    };
+    if !family.is_empty() {
+        let fam = format!("family:{family}");
+        scroll_to(t, &fam);
+        if ctl(&t.a().ctx, id).is_none() {
+            press(t, &fam);
+        }
+    }
+    scroll_to(t, id);
     press(t, id);
+    press(t, "name");
     t.settle();
 }
 
@@ -86,6 +110,8 @@ fn drive_instruments() {
     let sounds = dir.join("sounds");
     let _ = std::fs::remove_dir_all(&sounds); // sounds saved by an earlier run
     let mut t = T::new(Setup { name: "instr", file: Some(tone), strip: true, ..Default::default() });
+    t.h.set_size(eframe::egui::vec2(1280.0, 1100.0)); // "More" whole on screen
+    t.frames(3);
     // 1: one kind of track: the audio track has a sound and the panel shows it.
     let first = t.a().instr.lib.presets[0].name.clone();
     t.check(track_count(&t) == 1 && preset_of(&t) == first && dials(&t) > 0 && ctl(&t.a().ctx, "name").is_some(), format!("the audio track has the first sound '{first}' and its knobs: the keyboard plays it"));
@@ -97,7 +123,7 @@ fn drive_instruments() {
     t.check(preset_of(&t) == first && t.project().tracks[1].name == "Track 1", format!("the track plays '{first}' and is named Track 1 (the audio track is 'tone')"));
     t.check(t.a().live.current_sound() == Some(t.project().tracks[1].instrument.sound), "the strip plays the selected track's sound");
     t.check((t.a().instr.panel.width() - 300.0).abs() <= 1.0, format!("the sound panel is 300 px ({})", t.a().instr.panel));
-    t.check(dials(&t) == 25, format!("the panel shows 25 percent and time knobs (+ Octave, Bend and Metal pitch, not counted; {} drawn)", dials(&t)));
+    t.check(dials(&t) == 24, format!("the panel shows 24 percent and time knobs (+ Octave, Bend and Metal pitch, not counted; {} drawn)", dials(&t)));
     t.check((0..6).all(|k| { let r = at(&t, ["volume", "brightness", "resonance", "attack", "release", "reverb"][k]); r.width() > 30.0 }), "the six knobs are there");
 
     // 3: physical keys play: A is the first white key of octave 4 (MIDI 60); the piano hides nothing else.
@@ -173,7 +199,6 @@ fn drive_instruments() {
     let name_btn = centre(&t, "name");
     t.click(name_btn.x, name_btn.y);
     t.check(t.a().instr.list.is_some(), "the name opened the list of sounds");
-    type_text(&mut t, "piano 2");
     let row_y = centre(&t, &format!("sound:{name}")).y;
     right_click(&mut t, l + 80.0, row_y);
     t.click(l + 100.0, row_y + 16.0);
@@ -183,7 +208,6 @@ fn drive_instruments() {
     t.settle();
     let renamed = "Dubbed".to_string();
     t.check(preset::mine_path(&sounds, &renamed).is_file() && !file.exists() && preset_of(&t) == renamed, format!("renamed to {renamed}: files {:?}, track {}", std::fs::read_dir(sounds.join("mine")).map(|r| r.flatten().map(|e| e.file_name()).collect::<Vec<_>>()), preset_of(&t)));
-    t.app().instr.list.as_mut().unwrap().search = renamed.clone(); // the old search no longer finds it
     t.frames(2);
     right_click(&mut t, l + 80.0, row_y);
     t.click(l + 100.0, row_y + 40.0);
@@ -216,23 +240,25 @@ fn drive_recorded_instruments() {
     use crate::core::instrument::{bank::{Bank, TEST_BANK}, gm, params::index};
     TEST_BANK.with(|b| *b.borrow_mut() = Some(Bank::raw(std::path::PathBuf::from("Z:/no such folder/bank.sf3"))));
     let mut t = T::new(Setup { name: "recorded", strip: true, ..Default::default() });
+    t.h.set_size(eframe::egui::vec2(1280.0, 1100.0)); // "More" whole on screen
+    t.frames(3);
     add_track(&mut t);
     t.settle();
     let instrument = |t: &T| t.project().tracks[0].instrument.sound.instrument();
-    t.check(instrument(&t) == 0 && dials(&t) == 25, format!("the synth: {} knobs and sliders", dials(&t)));
+    t.check(instrument(&t) == 0 && dials(&t) == 24, format!("the synth: {} knobs and sliders", dials(&t)));
 
     // The button opens the list; a search finds the raw Classical guitar in its folded family and a click picks it.
     let volume = t.project().tracks[0].instrument.sound.0[index("volume")];
     press(&mut t, "name");
     t.check(ctl(&t.a().ctx, "raw:Classical guitar").is_none() && ctl(&t.a().ctx, "family:Guitar").is_some(), "the raw instruments are folded");
     press(&mut t, "name");
-    pick(&mut t, "classical", "raw:Classical guitar");
+    pick(&mut t, "Guitar", "raw:Classical guitar");
     let s = t.project().tracks[0].instrument.sound;
     t.check(instrument(&t) == 25 && t.a().instr.list.is_none(), format!("picked Classical guitar: instrument {}", instrument(&t)));
     let get = |name: &str| s.0[index(name)];
     t.check(get("brightness") == 1.0 && get("movement") == 0.0 && get("noise") == 0.0 && get("sustain") == 1.0 && get("attack") == 1.0, "Source, Filter and Envelope went neutral");
     t.check(get("release") == gm::release_ms(25) && get("volume") == volume, format!("Release is the instrument's ({} ms), Volume stayed", get("release")));
-    t.check(dials(&t) == 25 && s.idle(&PARAMS[index("shape")]) && s.idle(&PARAMS[index("metal")]), format!("Shape and Metal do nothing on a recording: dim, still drawn ({} knobs)", dials(&t)));
+    t.check(dials(&t) == 15 && ctl(&t.a().ctx, "shape").is_none() && ctl(&t.a().ctx, "metal").is_none(), format!("Shape and Metal do nothing on a recording: not there ({} knobs)", dials(&t)));
     t.check(t.a().live.current_sound().is_some_and(|s| s.instrument() == 25), "the strip plays it");
     t.check(t.a().dialog.is_none() && t.a().bank.downloads == 1, "no bank: the download started by itself, no dialog");
     let ended = t.until(10_000, |a| a.bank.task.is_none());
@@ -241,15 +267,15 @@ fn drive_recorded_instruments() {
 
     // One pick is one undo step.
     t.ctrl(Key::Z);
-    t.check(instrument(&t) == 0 && dials(&t) == 25, "one Ctrl+Z took the pick back");
+    t.check(instrument(&t) == 0 && dials(&t) == 24, "one Ctrl+Z took the pick back");
     t.ctrl(Key::Y);
     t.check(instrument(&t) == 25, "and Ctrl+Y gave it again");
 
     // The next pick tries the download again; the synth restores the table's defaults for its sections.
-    pick(&mut t, "synth", "raw:Synth");
+    pick(&mut t, "Oscillator", "raw:Synth");
     let s = t.project().tracks[0].instrument.sound;
-    t.check(s.instrument() == 0 && s.0[index("brightness")] == crate::core::instrument::params::PARAMS[index("brightness")].default && dials(&t) == 25, "back to the synth: defaults, Shape and Metal are back");
-    pick(&mut t, "drum", "raw:Drum kit");
+    t.check(s.instrument() == 0 && s.0[index("brightness")] == crate::core::instrument::params::PARAMS[index("brightness")].default && dials(&t) == 24, "back to the synth: defaults, Shape and Metal are back");
+    pick(&mut t, "Drums", "raw:Drum kit");
     t.check(t.project().tracks[0].instrument.sound.instrument() == gm::KIT && t.a().bank.downloads == 2, format!("a pick after a failure tries again ({} downloads)", t.a().bank.downloads));
     TEST_BANK.with(|b| *b.borrow_mut() = None);
     t.finish();
@@ -268,10 +294,10 @@ fn drive_one_sound_list() {
     let guitar = ("Classical guitar".to_string(), false);
 
     // The same name twice in the list: the button tells them apart, each pick is one undo step.
-    pick(&mut t, "classical", "sound:Classical guitar");
+    pick(&mut t, "", "sound:Classical guitar");
     t.check(shown(&t) == guitar && ins(&t).sound.instrument() == 25 && ins(&t).preset == guitar.0, "the Micus sound: its name, no tag");
     let micus = ins(&t);
-    pick(&mut t, "CLASSICAL", "raw:Classical guitar");
+    pick(&mut t, "Guitar", "raw:Classical guitar");
     t.check(shown(&t) == (guitar.0.clone(), true) && ins(&t).sound.instrument() == 25 && t.a().instr.list.is_none(), format!("the raw one: the same name with its tag ({:?})", shown(&t)));
     let raw = ins(&t);
     let dir = t.session();
@@ -305,10 +331,6 @@ fn drive_one_sound_list() {
     t.check(shown(&t) == ("Harpsichord".into(), true), "a raw instrument from its unfolded family");
     t.ctrl(Key::Z);
     t.check(ins(&t) == raw, "one Ctrl+Z took it back");
-    press(&mut t, "name");
-    type_text(&mut t, "zzz");
-    t.check(ctl(&t.a().ctx, "raw-title").is_none() && ctl(&t.a().ctx, "drop").is_some(), "a search that finds nothing leaves Drop a sample");
-    press(&mut t, "name");
 
     // An older Micus kept the name of the preset it replaced.
     t.app().edit_instrument(true, |i| {
@@ -342,6 +364,8 @@ fn drive_a_sound_picked_low_in_the_list_shows_its_knobs_from_the_top() {
         let low = t.a().instr.lib.presets.iter().rev().map(|p| format!("sound:{}", p.name)).find(|id| ctl(&t.a().ctx, id).is_some_and(|r| (first[0] + 80.0..bottom - 90.0).contains(&r.center().y)));
         let low = low.expect("a sound in sight");
         press(&mut t, &low);
+        t.check(t.a().instr.list.is_some(), "a pick leaves the list open");
+        press(&mut t, "name");
         t.settle();
         t.check(t.a().instr.list.is_none() && low.ends_with(&preset_of(&t)) && seen(&t) == first, format!("{size}, {low} picked: its name and its first knobs at {:?}, were at {first:?}", seen(&t)));
         t.finish();
@@ -439,8 +463,9 @@ fn drive_knob_gestures() {
     let panel = t.a().instr.panel;
     let (c, d) = (centre(&t, "volume"), centre(&t, "drive"));
     let overflow = at(&t, "reset").bottom() > panel.bottom();
-    t.wheel(panel.left() + 12.0, panel.bottom() - 4.0, -3.0, Modifiers::NONE);
-    t.settle(); // the scroll is smooth
+    t.wheel(panel.left() + 4.0, panel.center().y, -3.0, Modifiers::NONE);
+    t.settle();
+    t.frames(40); // the scroll is smooth
     let scrolled = centre(&t, "volume") != c;
     t.note(format!("panel overflows: {overflow}, scrolled by the wheel on a title: {scrolled}"));
     t.check(scrolled == overflow, "the wheel scrolls the panel where there is no knob");
@@ -482,10 +507,12 @@ fn drive_knob_gestures() {
 #[test]
 fn drive_sound_panel_new_settings_and_reset() {
     let mut t = T::new(Setup { name: "instr-reset", strip: true, ..Default::default() });
+    t.h.set_size(eframe::egui::vec2(1280.0, 1100.0)); // "More" whole on screen
+    t.frames(3);
     add_track(&mut t);
     t.settle();
     t.frames(2);
-    for id in ["octave", "chorus", "unison", "fenv", "clarity", "width", "sub", "vowel", "bloom", "tremolo", "bend", "ratio", "reset"] {
+    for id in ["octave", "chorus", "unison", "fenv", "clarity", "sub", "vowel", "bloom", "tremolo", "bend", "ratio", "reset"] {
         t.check(ctl(&t.a().ctx, id).is_some(), format!("the panel draws {id}"));
     }
     let preset = preset_of(&t);

@@ -3,7 +3,7 @@
 use super::{gamepad::tap, test_dir, Setup, T};
 use crate::core::instrument::{mouse, pad::{self, Pad}, NoteEvent};
 use crate::gui::fx_rows;
-use eframe::egui::{accesskit::Role, pos2, Event, Id, Key, Modifiers, PointerButton, Rect};
+use eframe::egui::{pos2, Event, Id, Key, Modifiers, PointerButton, Rect};
 use egui_kittest::kittest::Queryable;
 use std::collections::BTreeSet;
 
@@ -36,12 +36,10 @@ fn input(t: &mut T, i: usize) {
     t.frames(3);
 }
 
-/// Picks `name` in the Scale (0) or Key (1) list.
+/// Picks `name` on the scale buttons (0) or on the piano of the keys (1).
 fn pick(t: &mut T, list: usize, name: &str) {
-    let c = t.h.get_all_by_role(Role::ComboBox).nth(list).expect("a list").rect().center();
-    t.click(c.x, c.y);
-    t.frames(3);
-    t.h.get_by_label(name).click();
+    let what = if list == 0 { format!("Scale: {}", if name == "All notes" { "All" } else { name }) } else { format!("Key: {name}") };
+    t.h.get_by_label(&what).click();
     t.frames(3);
 }
 
@@ -134,6 +132,7 @@ fn every_input_plays_in_the_key_of_the_song() {
 #[test]
 fn the_tempo_of_the_song_leads_its_pumps() {
     let mut t = blank("song-tempo");
+    input(&mut t, PAD);
     let tempo = |t: &T| t.project().tempo.unwrap_or_default();
     let c = tempo_box(&t).expect("the tempo").center();
     t.check(tempo(&t) == 120.0, "a first song");

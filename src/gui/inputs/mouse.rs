@@ -295,6 +295,18 @@ impl Input for Mouse {
         "Mouse"
     }
 
+    fn octave_now(&mut self) -> (i32, (bool, bool)) {
+        let octave = self.octave();
+        let can = |by: i32| (octave - MID_OCTAVE + by).abs() <= OCTAVES;
+        (octave, (can(-1), can(1)))
+    }
+
+    fn step_octave(&mut self, by: i32) {
+        let octave = (self.octave() + by).clamp(MID_OCTAVE - OCTAVES, MID_OCTAVE + OCTAVES);
+        let (scale, key, _) = lock(&self.desk).player.tuning();
+        self.tune(scale, key, octave);
+    }
+
     fn icon(&self, p: &Painter, c: Pos2, color: Color32) {
         let s = Stroke::new(1.4, color);
         p.rect_stroke(Rect::from_center_size(c, vec2(10.0, 16.0)), 5.0, s, StrokeKind::Inside);
@@ -381,15 +393,8 @@ impl Input for Mouse {
     }
 
     fn view(&mut self, ui: &mut Ui, rect: Rect) -> Vec<NoteEvent> {
-        let (centre, col) = super::columns(ui, rect);
+        let centre = super::columns(ui, rect).0;
         let cy = rect.center().y;
-        let octave = self.octave();
-        let can = |by: i32| (octave - MID_OCTAVE + by).abs() <= OCTAVES;
-        let by = super::octave_group(ui, col, octave, (can(-1), can(1)));
-        if by != 0 {
-            let (scale, key, _) = lock(&self.desk).player.tuning();
-            self.tune(scale, key, octave + by);
-        }
 
         // Strings and marks together stand in the middle of the column.
         let top = cy - FIELD_H / 2.0;

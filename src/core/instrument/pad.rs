@@ -339,16 +339,6 @@ pub fn walk_levels(s: &Sound) -> WalkLevels {
     (keys, late_levels(s, |key| keys[(key - WALK_KEYS.0) as usize]))
 }
 
-/// B on: the silence that ends a phrase, past the wait of a lock that catches it. A phrase with breaths in it is waited for `BREATH` times the longest,
-/// up to the second value.
-const ANSWER_MS: (f64, f64) = (350.0, 600.0);
-const BREATH: f64 = 1.5;
-/// The most an answer plays: the last notes, and the last ms.
-const ANSWER_NOTES: usize = 8;
-const ANSWER_MAX_MS: f64 = 4000.0;
-/// An answer is half (-6 dB) as loud as the melody, an octave over it; under it when the top of the ring would pass this key.
-const ANSWER_LEVEL: f32 = 0.5;
-const ANSWER_TOP: u8 = 110;
 
 /// A direction of the D-pad held down steps again after the first of these times (ms), then each time the second one has passed.
 const REPEAT_MS: (f64, f64) = (350.0, 110.0);
@@ -599,8 +589,6 @@ pub enum Part {
     Lead,
     Arp,
     Bass,
-    /// The melody again, played by B.
-    Answer,
     /// The melody note the mouse pinned.
     Pin,
     /// A string plucked with the mouse: it dies away, the other parts hold their notes.
@@ -628,7 +616,7 @@ pub(super) struct Mix {
 pub(super) fn level(part: Part, touch: u8) -> u8 {
     let t = (touch.clamp(VEL_MIN, 127) - VEL_MIN) as f32 / (127 - VEL_MIN) as f32;
     let (from, to) = match part {
-        Part::Lead | Part::Pin | Part::Answer => (92.0, 127.0),
+        Part::Lead | Part::Pin => (92.0, 127.0),
         Part::Chord => (54.0, 72.0),
         Part::Arp => (78.0, 87.0), // never `FRONT_VELOCITY`: it lies under the melody
         Part::Bass => (70.0, 100.0),
@@ -649,7 +637,7 @@ impl Mix {
     }
 
     pub(super) fn on(&mut self, part: Part, key: u8, touch: u8) {
-        if !matches!(part, Part::Arp | Part::Bass | Part::Answer) && !self.gentle(part) {
+        if !matches!(part, Part::Arp | Part::Bass) && !self.gentle(part) {
             self.attack = self.attack.max(touch);
         }
         self.join(part, key, if part == Part::Chord && self.hushed { 0 } else { level(part, touch) });
@@ -657,9 +645,7 @@ impl Mix {
 
     /// Under a louder part that holds this key the note would not be heard: that one is not struck again.
     pub(super) fn join(&mut self, part: Part, key: u8, velocity: u8) {
-        self.give_way(part, key);
         let now = self.loudest(key);
-        let velocity = if part == Part::Answer && now > 0 { 0 } else { velocity };
         if velocity > 0 && velocity >= now {
             if now > 0 {
                 self.end(key);
@@ -667,14 +653,6 @@ impl Mix {
             self.out.push(NoteEvent::NoteOn { key, velocity });
         }
         self.on.push((part, key, velocity));
-    }
-
-    /// An answer leaves its key to any other part that wants it: it is held without sounding, there and where it slides to.
-    fn give_way(&mut self, part: Part, key: u8) {
-        if part != Part::Answer && self.on.iter().any(|o| (o.0, o.1) == (Part::Answer, key)) {
-            self.off(Part::Answer, key);
-            self.on.push((Part::Answer, key, 0));
-        }
     }
 
     /// Where `key` began in this very step, by an attack or a slide: nothing of it has sounded yet.
@@ -732,7 +710,6 @@ impl Mix {
         if vel == 0 {
             return self.on.push((part, to, 0));
         }
-        self.give_way(part, to);
         if self.sharp {
             if self.loudest(from) == 0 {
                 self.end(from);
@@ -872,8 +849,6 @@ impl Hand {
     }
 }
 
-/// A change of the melody, for B: when, and the ring place it went to, how hard, and whether it slid there (`None`: let go).
-type Said = (f64, Option<(u8, u8, bool)>);
 
 pub struct Player {
     /// The chosen key (0 = C), scale (`STEPS`) and octave (-`OCTAVES`..=`OCTAVES`): see `set`.
@@ -892,11 +867,6 @@ pub struct Player {
     /// How loud each key of it is played, by the sound (see `walk_levels`).
     walk_levels: [f32; WALK_KEYS.1],
     walk_late: [f32; LATE_TENTHS],
-    /// What the right stick has played since the last silence; what B still has to play of its answer, its note, and the ring place of that one.
-    phrase: Vec<Said>,
-    answer: Vec<Said>,
-    reply: Hand,
-    replied: u8,
     /// LT and RT: -1..1, to the scale note below or above. What each bent key was last told (cents).
     push: f32,
     told: Vec<(u8, i16)>,
@@ -966,7 +936,7 @@ impl Walk {
 
 impl Default for Player {
     fn default() -> Self {
-        Player { walk_levels: [1.0; WALK_KEYS.1], walk_late: [1.0; LATE_TENTHS], key: 0, scale: 1, octave: 0, left: Stick::new(SETTLE_MS), right: Stick::new(0.0), chord: Hand::new(Part::Chord), lead: Hand::new(Part::Lead), arp: None, bass: None, m: Mix::default(), walk: None, phrase: Vec::new(), answer: Vec::new(), reply: Hand::new(Part::Answer), replied: 0, push: 0.0, told: Vec::new(), levels: Vec::new(), drop: None, voicing: None, fit: 0, arp_from: None, arp_col: 0, arp_head: 0, arp_done: false, arp_struck: f64::MIN, style: ArpStyle::default(), tempo: TEMPO, pressed: f64::MIN, fingers: None, was: None, repeat: [f64::MAX; 4], since: None, latched: 0, spent: 0 }
+        Player { walk_levels: [1.0; WALK_KEYS.1], walk_late: [1.0; LATE_TENTHS], key: 0, scale: 1, octave: 0, left: Stick::new(SETTLE_MS), right: Stick::new(0.0), chord: Hand::new(Part::Chord), lead: Hand::new(Part::Lead), arp: None, bass: None, m: Mix::default(), walk: None, push: 0.0, told: Vec::new(), levels: Vec::new(), drop: None, voicing: None, fit: 0, arp_from: None, arp_col: 0, arp_head: 0, arp_done: false, arp_struck: f64::MIN, style: ArpStyle::default(), tempo: TEMPO, pressed: f64::MIN, fingers: None, was: None, repeat: [f64::MAX; 4], since: None, latched: 0, spent: 0 }
     }
 }
 
@@ -1050,7 +1020,7 @@ impl Player {
             let late = if self.walk.is_some() { self.walk_late[((600.0 / self.tempo) as usize).clamp(1, LATE_TENTHS) - 1] } else { 1.0 };
             return (own * self.style.level(false) * (self.style.bass as f32 / 100.0)).min(LINE_TOP) * late;
         }
-        self.style.level(matches!(part, Part::Lead | Part::Answer)) * if part == Part::Answer { ANSWER_LEVEL } else { 1.0 }
+        self.style.level(part == Part::Lead)
     }
 
     /// The events of a step, and what they and the triggers make of the bends.
@@ -1069,7 +1039,7 @@ impl Player {
                 _ => {}
             }
             if let NoteEvent::NoteOn { key, velocity } = *e {
-                let part = [Part::Lead, Part::Answer, Part::Bass].into_iter().find(|p| self.m.on.contains(&(*p, key, velocity)));
+                let part = [Part::Lead, Part::Bass].into_iter().find(|p| self.m.on.contains(&(*p, key, velocity)));
                 self.levels.push((key, part.unwrap_or(Part::Chord), 1.0));
             }
         }
@@ -1109,8 +1079,6 @@ impl Player {
     fn follow(&mut self) {
         self.follow_chord(self.m.slide_ms(Part::Chord));
         self.follow_lead(self.m.slide_ms(Part::Lead));
-        let (reply, ms) = (self.answer_key(self.replied), self.m.slide_ms(Part::Lead));
-        self.reply.retarget(&mut self.m, &[reply], ms, VEL_BUTTON);
     }
 
     /// Whether a column starts now.
@@ -1180,61 +1148,6 @@ impl Player {
         bass_key(root(self.key) + chord[0]) + up as u8
     }
 
-    /// The key of ring place `i` in an answer, over the chord of now.
-    fn answer_key(&self, i: u8) -> u8 {
-        let key = |i| self.melody_key(melody_step(self.scale, self.left.place, i));
-        if key(PLACES - 1) + 12 > ANSWER_TOP { key(i) - 12 } else { key(i) + 12 }
-    }
-
-    /// What the melody did at `t` joins its phrase: `said`, the ring place it went to, or a note that ended (or that a lock caught again).
-    fn remember(&mut self, said: Option<(u8, u8, bool)>, t: f64) {
-        let phrase = &mut self.phrase;
-        match (said, phrase.last()) {
-            (Some(_), _) => phrase.push((t, said)),
-            (None, Some((_, Some(_)))) if self.lead.silent() => phrase.push((t, None)),
-            (None, Some((_, None))) if !self.lead.silent() => _ = phrase.pop(),
-            _ => return,
-        }
-        let notes = |p: &[Said]| p.iter().filter(|s| s.1.is_some()).count();
-        while notes(phrase) > ANSWER_NOTES || notes(phrase) > 1 && t - phrase[0].0 > ANSWER_MAX_MS || phrase.first().is_some_and(|s| s.1.is_none()) {
-            phrase.remove(0);
-        }
-    }
-
-    /// B: a phrase that has ended is played again, once (`on`), and what is due of it now sounds.
-    fn play_answer(&mut self, on: bool, t: f64) {
-        if !on {
-            self.answer.clear();
-            self.reply.clear(&mut self.m);
-        }
-        if let Some(&(end, None)) = self.phrase.last() {
-            let breath = self.phrase.windows(2).filter(|w| w[0].1.is_none()).map(|w| w[1].0 - w[0].0).fold(0.0, f64::max);
-            if t - end >= (breath * BREATH).clamp(ANSWER_MS.0, ANSWER_MS.1) {
-                let phrase = std::mem::take(&mut self.phrase);
-                if on {
-                    let from = phrase[0].0.max(end - ANSWER_MAX_MS);
-                    self.answer = phrase.into_iter().map(|(at, said)| (t + (at - from).max(0.0), said)).collect();
-                }
-            }
-        }
-        while self.answer.first().is_some_and(|a| t >= a.0) {
-            let Some((place, vel, slid)) = self.answer.remove(0).1 else {
-                self.reply.clear(&mut self.m);
-                continue;
-            };
-            self.replied = place;
-            let key = self.answer_key(place);
-            if slid {
-                let ms = self.m.slide_ms(Part::Lead);
-                self.reply.retarget(&mut self.m, &[key], ms, vel);
-            }
-            if !slid || self.reply.silent() {
-                self.reply.clear(&mut self.m);
-                self.reply.take(&mut self.m, STICK, key, vel, true);
-            }
-        }
-    }
-
     /// One bass note under everything.
     fn bass_to(&mut self, want: Option<u8>, strike: bool, touch: u8) {
         if want == self.bass && !strike {
@@ -1259,7 +1172,7 @@ impl Player {
             self.latched |= X;
             hit &= !X;
         }
-        self.latched ^= hit & (A | B);
+        self.latched ^= hit & A;
         if hit & X & self.latched != 0 {
             self.latched ^= X;
             self.spent = X;
@@ -1367,14 +1280,12 @@ impl Player {
         if matches!(melody, Did::Push | Did::Turn | Did::Jump) || self.lead.silent() {
             self.fit = self.left.place;
         }
-        let mut said = None;
         match melody {
             Did::Nothing => {}
             Did::Push if self.m.gentle(Part::Lead) && !self.lead.silent() => {
                 (self.right.vel, self.right.attack) = (VEL_BUTTON, f64::MIN);
                 self.lead.grab();
                 self.follow_lead(SOFT_SLIDE_MS);
-                said = Some(true);
             }
             Did::Push => {
                 if self.m.gentle(Part::Lead) {
@@ -1383,21 +1294,13 @@ impl Player {
                 self.lead.clear(&mut self.m); // one melody note at a time, even locked
                 let key = self.melody_key(self.melody());
                 self.lead.take(&mut self.m, STICK, key, self.right.vel, true);
-                said = Some(false);
             }
             Did::Leave => self.lead.release(&mut self.m, STICK, t),
             turn => {
                 self.follow_lead(if turn == Did::Jump { 0 } else { self.m.slide_ms(Part::Lead) });
                 self.m.tick = true;
-                said = Some(true);
             }
         }
-        // A bad aim mended at once is not in the answer.
-        let mended = if melody == Did::Jump { self.phrase.pop() } else { None };
-        let (at, slid) = mended.and_then(|m| Some((m.0, m.1?.2))).unwrap_or((t, said == Some(true)));
-        self.remember(said.map(|_| (self.right.place, self.right.vel, slid)), at);
-        self.play_answer(down(B), t);
-
         // The cascade and the bass line run while a finger or the lock holds the chord, on the same columns: from the first one at a new chord,
         // unless the cascade is running.
         let (held, fresh) = (!self.chord.silent(), !matches!(chord, Did::Nothing | Did::Leave));
@@ -1474,14 +1377,12 @@ impl Player {
     fn silence(&mut self) {
         self.chord.clear(&mut self.m);
         self.lead.clear(&mut self.m);
-        self.reply.clear(&mut self.m);
         self.arp_stop();
         (self.m.hushed, self.m.sharp, self.m.soft) = (false, false, false);
         self.bass_to(None, false, 0);
         self.left.reset();
         self.right.reset();
         (self.chord.locked, self.lead.locked, self.walk) = (false, false, None);
-        (self.phrase, self.answer) = Default::default();
         (self.since, self.latched, self.pressed, self.repeat) = (None, 0, f64::MIN, [f64::MAX; 4]);
         // The brake lets go of silence: not even a tail of the old notes comes back.
         if self.drop.take().is_some() {
@@ -1541,9 +1442,9 @@ impl Player {
         self.m.on.iter().filter(|o| o.1 == key && o.2 > 0).map(|o| o.0).collect()
     }
 
-    /// Nothing sounds, or is about to: back from the drop, an answer.
+    /// Nothing sounds, or is about to: back from the drop.
     pub fn at_rest(&self) -> bool {
-        self.m.on.is_empty() && self.drop.is_none() && self.phrase.is_empty() && self.answer.is_empty()
+        self.m.on.is_empty() && self.drop.is_none()
     }
 
     /// The chord, the melody: its stick is locked.
@@ -1631,7 +1532,7 @@ mod tests {
             }
             let held: BTreeSet<u8> = self.p.m.on.iter().filter(|o| o.2 > 0).map(|o| o.1).collect();
             assert_eq!(held, self.on, "what the parts hold is what sounds");
-            assert!(self.on.len() <= 7 && self.keys(Part::Bass).len() <= 1 && self.keys(Part::Arp).len() <= 1 && self.keys(Part::Chord).len() <= 3 && self.keys(Part::Lead).len() <= 1 && self.keys(Part::Answer).len() <= 1, "too many notes: {:?}", self.p.m.on);
+            assert!(self.on.len() <= 7 && self.keys(Part::Bass).len() <= 1 && self.keys(Part::Arp).len() <= 1 && self.keys(Part::Chord).len() <= 3 && self.keys(Part::Lead).len() <= 1, "too many notes: {:?}", self.p.m.on);
             let lead = self.keys(Part::Lead);
             assert!(self.bent.iter().all(|b| *b.1 == 0 || lead.contains(b.0)), "only the melody bends: {:?} of {lead:?}", self.bent);
         }
@@ -2182,8 +2083,8 @@ mod tests {
     }
 
     #[test]
-    fn each_press_on_a_and_b_turns_it_on_or_off_however_long() {
-        for (b, first, second) in [A, B].into_iter().flat_map(|b| [4, 1000].into_iter().flat_map(move |f| [4, 1000].map(move |s| (b, f, s)))) {
+    fn each_press_on_a_turns_it_on_or_off_however_long() {
+        for (b, first, second) in [A].into_iter().flat_map(|b| [4, 1000].into_iter().flat_map(move |f| [4, 1000].map(move |s| (b, f, s)))) {
             let mut r = Rig::new();
             for (ms, on) in [(first, b), (second, 0), (second, b)] {
                 r.pad.buttons = b;
@@ -2502,194 +2403,6 @@ mod tests {
                 let pc = (k as i32 - root(key as u8)).rem_euclid(12);
                 assert!((31..=54).contains(&k) && (pcs.contains(&pc) || fits(scale as u8, place as u8, pc)), "{k} in key {key}, scale {scale}, place {place}");
             }
-        }
-    }
-
-    /// What the melody and the answer play in `ms`: when, which key, struck (1), slid to (2) or ended (0).
-    fn said(r: &mut Rig, ms: u32) -> Vec<(f64, u8, u8)> {
-        let mut out = Vec::new();
-        for _ in 0..ms / 4 {
-            r.run(4);
-            out.extend(r.take().iter().filter_map(|e| match *e {
-                NoteEvent::NoteOn { key, .. } => Some((r.t, key, 1)),
-                NoteEvent::Slide { to, .. } => Some((r.t, to, 2)),
-                NoteEvent::NoteOff { key } => Some((r.t, key, 0)),
-                _ => None,
-            }));
-        }
-        out
-    }
-
-    /// One melody note on ring place `place`, `ms` long, then the stick is let go for `gap`.
-    fn note(r: &mut Rig, place: f32, ms: u32, gap: u32) -> Vec<(f64, u8, u8)> {
-        r.stick(R, place, 1.0);
-        let mut out = said(r, ms);
-        r.stick(R, 0.0, 0.0);
-        out.extend(said(r, gap));
-        out
-    }
-
-    /// `answer` is `phrase` an octave higher, in the same rhythm, once; says how long after the end of the phrase it starts.
-    fn answers(phrase: &[(f64, u8, u8)], answer: &[(f64, u8, u8)]) -> f64 {
-        let at = |v: &[(f64, u8, u8)], up: u8| v.iter().map(|n| (n.0 - v[0].0, n.1 + up, n.2)).collect::<Vec<_>>();
-        assert_eq!(at(answer, 0), at(phrase, 12));
-        answer[0].0 - phrase[phrase.len() - 1].0
-    }
-
-    #[test]
-    fn b_plays_the_phrase_again_once_an_octave_higher() {
-        let mut r = Rig::new();
-        r.tap(B);
-        // One note.
-        let one = note(&mut r, 2.0, 200, 340);
-        assert_eq!((one.len(), r.keys(Part::Answer).len()), (2, 0));
-        assert!((348.0..=356.0).contains(&answers(&one, &said(&mut r, 3000))), "and it does not answer itself");
-        assert!(r.on.is_empty() && r.p.at_rest());
-        // A turn slides, a breath inside the phrase is not its end.
-        let mut phrase = note(&mut r, 0.0, 150, 300);
-        r.stick(R, 2.0, 1.0);
-        phrase.extend(said(&mut r, 200));
-        r.stick(R, 3.0, 1.0);
-        phrase.extend(said(&mut r, 200));
-        r.stick(R, 0.0, 0.0);
-        phrase.extend(said(&mut r, 400));
-        assert!(phrase.iter().any(|n| n.2 == 2) && r.p.answer.is_empty(), "after breaths of 300 ms it waits longer");
-        let gap = answers(&phrase, &said(&mut r, 3000));
-        assert!((440.0..=470.0).contains(&gap), "{gap}");
-        // A bad aim mended at once is one note.
-        r.stick(R, 0.0, 1.0);
-        r.run(20);
-        note(&mut r, 1.0, 200, 340);
-        assert_eq!(said(&mut r, 3000).iter().map(|n| (n.1, n.2)).collect::<Vec<_>>(), [(87, 1), (87, 0)]);
-        // Off: nothing, and what was played then is not answered later.
-        r.tap(B);
-        note(&mut r, 2.0, 200, 1000);
-        r.tap(B);
-        assert!(said(&mut r, 2000).is_empty());
-    }
-
-    #[test]
-    fn a_long_phrase_is_answered_by_its_last_notes() {
-        let mut r = Rig::new();
-        r.tap(B);
-        let phrase: Vec<_> = (0..12).flat_map(|i| note(&mut r, (i % 8) as f32, 100, 100)).collect();
-        answers(&phrase[8..], &said(&mut r, 3000));
-        // Of more than 4 s, those that fit in; one that lasts longer alone is 4 s long.
-        let phrase: Vec<_> = (0..6).flat_map(|i| note(&mut r, i as f32, 900, 100)).collect();
-        answers(&phrase[4..], &said(&mut r, 6000));
-        note(&mut r, 2.0, 7000, 300);
-        let answer = said(&mut r, 6000);
-        assert!(answer.len() == 2 && (answer[1].0 - answer[0].0 - 4000.0).abs() <= 4.0, "{answer:?}");
-        assert!(r.on.is_empty() && r.p.at_rest());
-    }
-
-    #[test]
-    fn an_answer_goes_on_under_new_notes_and_the_next_one_takes_its_place() {
-        let mut r = Rig::new();
-        r.tap(B);
-        let phrase: Vec<_> = (0..4).flat_map(|i| note(&mut r, i as f32, 300, 100)).collect();
-        r.run(280);
-        r.take();
-        assert_eq!(r.keys(Part::Answer).len(), 1);
-        let both = note(&mut r, 4.0, 200, 340);
-        let up: BTreeSet<u8> = phrase.iter().map(|n| n.1 + 12).collect();
-        assert!(both.iter().filter(|n| up.contains(&n.1)).count() >= 2, "it goes on: {both:?}");
-        let own: Vec<_> = both.into_iter().filter(|n| !up.contains(&n.1)).collect();
-        assert_eq!(own.len(), 2);
-        let rest = said(&mut r, 3000);
-        let first = rest.iter().position(|n| n.1 == own[0].1 + 12).expect("the new answer");
-        answers(&own, &rest[first..]);
-        assert!(rest[..first].iter().all(|n| up.contains(&n.1)) && r.on.is_empty(), "the old one is over");
-    }
-
-    /// The thumb plays the very key of the answer: struck and ended as if it was alone.
-    #[test]
-    fn an_answer_leaves_its_key_to_the_thumb() {
-        let mut r = Rig::new();
-        r.tap(B);
-        note(&mut r, 0.0, 1000, 600); // C5, answered by C6
-        assert_eq!(r.keys(Part::Answer), [84]);
-        r.take();
-        let own = note(&mut r, 5.0, 100, 100); // C6
-        assert_eq!(own.iter().map(|n| (n.1, n.2)).collect::<Vec<_>>(), [(84, 0), (84, 1), (84, 0)]);
-        assert!(r.on.is_empty() && r.keys(Part::Answer).is_empty());
-        said(&mut r, 3000);
-        // The other way: the thumb was there first.
-        note(&mut r, 0.0, 100, 200);
-        note(&mut r, 0.0, 300, 500); // the first note of the answer is over
-        let own = note(&mut r, 5.0, 250, 20); // the second one comes under it
-        assert_eq!(own.iter().map(|n| (n.1, n.2)).collect::<Vec<_>>(), [(84, 1), (84, 0)]);
-        assert!(r.on.is_empty() && r.keys(Part::Answer).is_empty() && !r.p.reply.silent());
-        said(&mut r, 3000);
-        assert!(r.on.is_empty() && r.p.at_rest());
-    }
-
-    #[test]
-    fn an_answer_goes_with_the_chord_of_now_and_the_key() {
-        let mut r = Rig::new();
-        r.tap(B);
-        r.push(L, 0.0);
-        r.run(100);
-        note(&mut r, 1.0, 100, 100); // E flat over C minor
-        note(&mut r, 1.0, 300, 100);
-        r.stick(L, 4.0, 1.0); // G minor: E flat rubs D
-        r.run(300);
-        assert_eq!(r.keys(Part::Answer), [86]);
-        r.stick(L, 0.0, 1.0);
-        r.run(80);
-        r.take();
-        let e = said(&mut r, 200);
-        assert!(e.iter().any(|n| (n.1, n.2) == (87, 1)), "each note as it comes: {e:?}");
-        r.tap(UP);
-        assert_eq!(r.keys(Part::Answer).len(), 1);
-        assert!(r.keys(Part::Answer)[0] % 12 == 3, "an octave higher the ring is out of reach: the answer is under it");
-        r.pad = Pad::default();
-        r.run(1000);
-        assert!(r.on.is_empty());
-    }
-
-    #[test]
-    fn a_melody_its_lock_holds_has_not_ended() {
-        let mut r = Rig::new();
-        r.tap(B);
-        r.push(R, 2.0);
-        r.tap(R3);
-        r.centre(R);
-        r.take();
-        assert!(said(&mut r, 5000).is_empty() && r.keys(Part::Lead).len() == 1);
-        r.tap(R3);
-        r.run(400);
-        assert_eq!(r.keys(Part::Answer).len(), 1, "the lock let go: it has ended");
-        // Caught by the lock just before its answer.
-        let mut r = Rig::new();
-        r.tap(B);
-        note(&mut r, 2.0, 200, 280);
-        r.tap(R3);
-        r.take();
-        assert!(said(&mut r, 2000).is_empty() && r.keys(Part::Lead).len() == 1);
-    }
-
-    #[test]
-    fn b_off_y_or_another_window_ends_the_answer_at_once() {
-        for how in [B, Y, 0] {
-            let mut r = Rig::new();
-            r.tap(B);
-            for i in 0..3 {
-                note(&mut r, i as f32, 200, 100);
-            }
-            r.run(350);
-            assert_eq!(r.keys(Part::Answer).len(), 1);
-            if how == 0 {
-                let e = r.p.release_all();
-                r.check(e);
-            } else {
-                r.button(how, true);
-                r.button(how, false);
-                r.run(DROP_MS as u32 * (how == Y) as u32);
-            }
-            assert!(r.on.is_empty() && r.p.buttons() == 0 && r.p.at_rest());
-            r.take();
-            assert!(said(&mut r, 3000).is_empty());
         }
     }
 
@@ -3730,7 +3443,7 @@ mod tests {
                 r.push(L, 0.0);
                 r.push(R, 2.0);
                 let before = listen(&mut r, &mut synth, 600, true);
-                assert!(rms(&before[12_000..]) > 0.01 && r.p.buttons() == A | B | X && r.p.locked() == [true; 2]);
+                assert!(rms(&before[12_000..]) > 0.01 && r.p.buttons() == A | X && r.p.locked() == [true; 2]);
                 // B's finger comes down while it dives, and stays.
                 r.pad.buttons = Y;
                 listen(&mut r, &mut synth, dive, true);
@@ -3754,7 +3467,7 @@ mod tests {
                 assert!(r.on.is_empty());
                 r.push(L, 0.0);
                 r.push(R, 2.0);
-                assert_eq!((r.on.len(), r.p.buttons()), (5, B), "from the centre, and pressed again");
+                assert_eq!((r.on.len(), r.p.buttons()), (5, 0), "from the centre, and pressed again");
                 assert!(rms(&listen(&mut r, &mut synth, 600, true)[12_000..]) > 0.01);
                 r.pad = Pad::default();
                 r.run(100);

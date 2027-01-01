@@ -196,7 +196,9 @@ pub fn songs_list(root: &std::path::Path, blank: bool) -> Vec<Song> {
     let song = |name: &str, d: u64, secs: f64, exports: &[&str]| Song {
         name: name.into(),
         dir: root.join(name),
-        created: day(d),
+        worked: day(d),
+        // A made-up picture: one to three tracks, as long as the song's name says.
+        lanes: Some((0..1 + name.len() as u8 % 3).map(|i| crate::core::session::Lane { color: i, blocks: vec![[0.04 * i as f32, 0.45], [0.5 + 0.08 * i as f32, 0.96 - 0.1 * i as f32]] }).collect()),
         meta: Some(Meta { secs, ..Default::default() }),
         missing: 0,
         exports: exports.iter().map(PathBuf::from).collect(),
@@ -288,4 +290,38 @@ pub fn sound_hits() -> Vec<crate::core::freesound::Hit> {
         hit(5, "Fridge door", 0.9, "publicdomain/zero/1.0"),
         hit(6, "Door ambience, a long recording", 612.0, "licenses/by/4.0"),
     ]
+}
+
+/// Eight bars at 120 bpm played by the factory instruments (drums, bass, chords), each block rendered: waves as real
+/// music draws them, where the test tones are all treble.
+pub fn music_project() -> Project {
+    use crate::core::instrument::{preset, render, Note};
+    let beat = 24_000u64;
+    let note = |at: u64, len: u64, key: u8, velocity: u8| Note { start: at, len, key, velocity, bend: Default::default() };
+    let roots = [45u8, 41, 48, 43];
+    let (mut drums, mut bass, mut chords) = (Vec::new(), Vec::new(), Vec::new());
+    for bar in 0..8u64 {
+        let (t, root) = (bar * 4 * beat, roots[bar as usize % 4]);
+        for i in 0..8u64 {
+            let at = t + i * beat / 2;
+            drums.push(note(at, beat / 4, 42, if i % 2 == 0 { 70 } else { 45 }));
+            match i {
+                0 | 5 => drums.push(note(at, beat / 4, 36, 115)),
+                2 | 6 => drums.push(note(at, beat / 4, 38, 105)),
+                _ => {}
+            }
+        }
+        bass.extend([(0, 3), (3, 2), (6, 2)].map(|(at, len)| note(t + at * beat / 2, len * beat / 2 - 1000, root - 12, 100)));
+        let third = if root == 45 { 3 } else { 4 };
+        chords.extend([0, third, 7].map(|step| note(t + beat, 3 * beat - 2000, root + 12 + step, 80)));
+    }
+    let track = |name: &str, sound: &str, notes: Vec<Note>| {
+        let mut b = render::test_block(48_000, 2, 0, 32 * beat, notes, preset::factory(sound).expect("a factory sound"));
+        // The sound alone, no notes kept: drawn as an imported file is.
+        let data = render::render_source(&b.source, &Default::default()).expect("rendered").data.clone();
+        b.source = Arc::new(Source::new(48_000, data, SourceInfo { name: sound.into(), ..Default::default() }));
+        Track::new(name, vec![b])
+    };
+    let tracks = vec![track("Drums", "Drum kit", drums), track("Bass", "Fingered bass", bass), track("Chords", "Electric piano", chords)];
+    Project { sample_rate: 48_000, channels: 2, tracks, ..Default::default() }
 }

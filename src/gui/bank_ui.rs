@@ -59,10 +59,14 @@ impl App {
     /// A raw instrument of the list: the track takes `value` (one undo step), Source, Filter and Envelope go neutral, no preset's name.
     pub(super) fn pick_instrument(&mut self, value: u8) {
         self.bank_retry();
-        self.edit_instrument(true, |ins| {
+        let set = |ins: &mut crate::core::instrument::Instrument| {
             ins.preset.clear();
             ins.sound.pick_instrument(value);
-        });
+        };
+        match self.instr.list {
+            Some(_) => self.try_sound(set),
+            None => self.edit_instrument(true, set),
+        }
     }
 
     /// Once a frame: ends the download, and (twice a second) asks for what the song's tracks play, starts the download

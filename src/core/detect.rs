@@ -281,7 +281,7 @@ pub fn repair(audio: &mut [Vec<f32>], layout: &Layout, clicks: &[Range<u64>]) {
     }
 }
 
-/// Repairs `clicks` (sorted timeline ranges of track `t`) in the audio they span: the batch window and the CLI, which write a new file.
+/// Repairs `clicks` (sorted timeline ranges of track `t`) in the audio they span: the command line, which writes a new file.
 pub fn repair_clicks(p: Project, t: usize, clicks: Vec<Range<u64>>, ctl: &TaskCtl) -> Result<Edit> {
     let (Some(first), Some(last)) = (clicks.first(), clicks.last()) else { return Ok(Edit { project: p, changes: vec![] }) };
     // Margin each side: the curve needs the slopes around a click, and the seams of the new audio

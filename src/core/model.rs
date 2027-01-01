@@ -392,6 +392,24 @@ impl Project {
         if self.tracks.iter().any(|t| t.solo) { t.solo } else { !t.mute }
     }
 
+    /// A click on the speaker of track `i`: mute it or hear it again. While tracks are alone: a silenced one joins them,
+    /// one of them brings everyone back (the mutes stay as they were).
+    pub fn click_speaker(&mut self, i: usize) {
+        if !self.tracks.iter().any(|t| t.solo) {
+            self.tracks[i].mute = !self.tracks[i].mute;
+        } else if self.tracks[i].solo {
+            self.tracks.iter_mut().for_each(|t| t.solo = false);
+        } else {
+            self.tracks[i].solo = true;
+        }
+    }
+
+    /// The speaker of track `i` held down: this track alone, or everyone back if it already was.
+    pub fn hold_speaker(&mut self, i: usize) {
+        let was = self.tracks[i].solo && self.tracks.iter().filter(|t| t.solo).count() == 1;
+        self.tracks.iter_mut().enumerate().for_each(|(k, t)| t.solo = k == i && !was);
+    }
+
     /// What track `i` does to the left and the right of what it plays: its volume and pan, nothing when it is not heard. (A song in mono has one side.)
     pub fn gains(&self, i: usize) -> [f32; 2] {
         let one = self.channels != 2;
@@ -468,5 +486,34 @@ impl Project {
         for t in &mut self.tracks {
             t.swap_source(with.id, with);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn one_speaker_mutes_on_a_click_and_isolates_on_a_hold() {
+        use super::{Project, Track};
+        let mut p = Project { tracks: ["a", "b", "c"].map(|n| Track::new(n, Vec::new())).to_vec(), ..Project::default() };
+        let heard = |p: &Project| (0..3).filter(|&i| p.audible(i)).collect::<Vec<_>>();
+        p.click_speaker(0);
+        assert_eq!(heard(&p), [1, 2]);
+        p.hold_speaker(1);
+        assert_eq!(heard(&p), [1]);
+        p.click_speaker(2); // a silenced one joins in
+        assert_eq!(heard(&p), [1, 2]);
+        p.hold_speaker(2); // one of two held: it alone
+        assert_eq!(heard(&p), [2]);
+        p.hold_speaker(2); // held again: back, the mute stays
+        assert_eq!(heard(&p), [1, 2]);
+        p.hold_speaker(0); // a muted track held alone is heard
+        assert_eq!(heard(&p), [0]);
+        p.click_speaker(0);
+        assert_eq!(heard(&p), [1, 2]);
+        // An old song's flags (several solos, solo and mute) sound as before.
+        (p.tracks[0].solo, p.tracks[2].solo) = (true, true);
+        assert_eq!(heard(&p), [0, 2]);
+        p.click_speaker(2);
+        assert_eq!(heard(&p), [1, 2]);
     }
 }

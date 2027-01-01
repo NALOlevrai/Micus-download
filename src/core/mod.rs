@@ -1,7 +1,7 @@
 //! Audio core: model, edits, undo, render, effects, codecs, settings. No UI or audio-device code.
 //! Time is always a `u64` sample (frame) position at the project rate; seconds only for display and CLI input.
 
-pub mod batch;
+pub mod steps;
 pub mod decode;
 pub mod detect;
 pub mod edit;
@@ -21,6 +21,7 @@ pub mod peaks;
 pub mod record;
 pub mod render;
 pub mod resample;
+pub mod search;
 pub mod session;
 pub mod settings;
 pub mod songs;

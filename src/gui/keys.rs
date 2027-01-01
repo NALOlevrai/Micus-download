@@ -36,6 +36,7 @@ pub fn label(action: &str) -> String {
     let fixed = match action {
         "new_song" => "New song",
         "open" => "Open",
+        "save_selection" => "Save selection",
         "save" => "Save",
         "play_pause" => "Play / Pause",
         "escape" => "Escape",

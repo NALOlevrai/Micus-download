@@ -214,6 +214,11 @@ impl NoteTake {
         Ok(NoteTake { id, track, at, notes: Notes::default(), sung: None, rate, file: Some(file), path, last: 0, order: (0, 0), swell: [f32::NAN; 2] })
     }
 
+    /// A take held in memory only, with no recovery file: a phrase that may be kept.
+    pub fn memory(track: u64, at: u64, rate: u32) -> NoteTake {
+        NoteTake { id: model::next_id(), track, at, rate, notes: Notes::default(), file: None, path: PathBuf::new(), last: 0, order: (0, 0), swell: [f32::NAN; 2], sung: None }
+    }
+
     /// A sung take: its readings go to the file (header says Tune, octave, voice options, scale and the audio take that goes with it).
     /// `voice` is how the take is made: its `frames` are empty.
     pub fn begin_voice(dir: &Path, track: u64, at: u64, rate: u32, voice: VoiceSrc, audio: u64) -> Result<NoteTake> {

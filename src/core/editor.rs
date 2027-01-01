@@ -58,6 +58,16 @@ pub struct Editor {
 /// A block whose end moved when its effects were rendered: (track id, block offset, old end, new end).
 pub type Resized = (u64, u64, u64, u64);
 
+/// Makes every sound of `p` ready to be heard: notes render first (no audio needed), then the audio comes back (a cache is not read:
+/// it is made again from its dry), then the effects. Returns what had to be left out.
+pub fn load_all(p: &mut Project, ready: &render::Ready, caches: &[Arc<Source>], ctl: &TaskCtl) -> Result<Option<String>> {
+    render::refresh_notes(p, ready, ctl)?;
+    let mut seen = HashSet::new();
+    let todo: Vec<_> = p.sources().into_iter().filter(|s| !s.is_loaded() && !s.is_missing() && s.fx_key.is_none() && seen.insert(s.id)).collect();
+    render::load(&todo, ctl)?.iter().for_each(|s| replace(p, s));
+    render::refresh_fx(p, caches, ctl)
+}
+
 impl Editor {
     /// `dir`: the session folder (`None`: nothing is written, e.g. dev screenshots).
     pub fn new(mut project: Project, dir: Option<PathBuf>) -> Self {
@@ -290,16 +300,18 @@ impl Editor {
         let job = if self.project.is_loaded() { Job::Render } else { Job::Load };
         let task = Task::spawn(if job == Job::Render { "Rendering" } else { "Loading" }, move |ctl| {
             let mut p = p;
-            // Notes render first (no audio needed), then the audio comes back (a cache is not read: it is made again from its dry), then the effects.
-            render::refresh_notes(&mut p, &ready, ctl)?;
-            let mut seen = HashSet::new();
-            let todo: Vec<_> = p.sources().into_iter().filter(|s| !s.is_loaded() && !s.is_missing() && s.fx_key.is_none() && seen.insert(s.id)).collect();
-            render::load(&todo, ctl)?.iter().for_each(|s| replace(&mut p, s));
-            let left_out = render::refresh_fx(&mut p, &caches, ctl)?;
+            let left_out = load_all(&mut p, &ready, &caches, ctl)?;
             *skipped.lock().unwrap_or_else(|e| e.into_inner()) = left_out;
             Ok(Some(Edit { project: p, changes: vec![] }))
         });
         self.task = Some((task, job));
+    }
+
+    /// Renders what a running tweak changed, without closing its undo step: a sound tried in the list is a whole sound.
+    pub fn hear_tweak(&mut self) {
+        let held = self.tweak_from.take();
+        self.load_missing();
+        self.tweak_from = held;
     }
 
     /// What `failed` compares.

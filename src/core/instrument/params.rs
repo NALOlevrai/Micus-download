@@ -218,6 +218,8 @@ impl Sound {
         let open = v("brightness") >= 0.99 && v("movement") >= 0.0;
         match p.id {
             "shape" | "metal" | "unison" | "sub" => recorded,
+            // Each key of a drum kit is another drum: it is not moved.
+            "octave" => self.instrument() == super::gm::KIT,
             "width" => recorded || v("unison") <= 0.0,
             "ratio" => recorded || v("metal") <= 0.0,
             "decay" => v("sustain") >= 0.995 && v("fenv") <= 0.0 && v("bend") == 0.0,

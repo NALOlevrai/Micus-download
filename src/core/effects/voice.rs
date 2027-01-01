@@ -2,7 +2,7 @@
 //! speed, copies of the tuned voice, a vocoder under it, saturation, compression, echo and reverb; Amount blends the result with the
 //! original voice. Offline only (a block effect's render); the room's tail needs the padding a block gives (`Timing::Tail`).
 //! A track holds one `VoiceSet` (the right panel's VOICE section: a style to start from and the `KNOBS`) for all its audio
-//! blocks; the vocoder uses the track's instrument as their carrier (`render_set`). The Effects menu and the CLI have no
+//! blocks; the vocoder uses the track's instrument as their carrier (`render_set`). The block menu and the CLI have no
 //! track: they run a style as it comes (`VoiceStyle`), with the built-in saws as carrier.
 
 use super::{
@@ -341,7 +341,7 @@ impl Effect for VoiceStyle {
     fn timing(&self) -> Timing {
         Timing::Tail
     }
-    fn in_batch(&self) -> bool {
+    fn in_place(&self) -> bool {
         true
     }
     fn process(&self, audio: &mut [Vec<f32>], rate: u32, values: &[f32], ctl: &TaskCtl) -> Result<()> {

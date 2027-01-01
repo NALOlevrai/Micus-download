@@ -23,6 +23,7 @@ mod landing;
 mod voice;
 mod voice_panel;
 mod song;
+mod strip;
 mod songs;
 mod sample;
 mod sounds;
@@ -30,6 +31,9 @@ mod longadd;
 mod windows;
 mod align;
 mod audit;
+mod v119;
+mod v119_songs;
+mod v119_panel;
 
 use super::{window, App, Mode, Action};
 use crate::core::{model::Project, settings::Settings};
@@ -133,7 +137,7 @@ impl T {
             b = b.wgpu();
         }
         let file = s.file;
-        let settings = Settings { last_song: s.last_song, songs_folded: !s.panel, strip_open: s.strip, ..Settings::default() };
+        let settings = Settings { last_song: s.last_song, songs_folded: !s.panel, strip_open: s.strip, more_open: true, ..Settings::default() };
         let h = b.build_eframe(move |cc| {
             super::theme::apply(&cc.egui_ctx);
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);

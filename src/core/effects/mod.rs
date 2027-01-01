@@ -1,6 +1,6 @@
 //! Effects. Adding one = a new file implementing `Effect` + one line in `EFFECTS`; the menu,
-//! parameter dialog, batch window, CLI flags and shortcuts all read this list.
-//! The list order is also the processing order in batch and CLI.
+//! parameter dialog, CLI flags and shortcuts all read this list.
+//! The list order is also the processing order in the command line.
 
 mod basic;
 pub mod chain;
@@ -53,7 +53,7 @@ impl Param {
 /// How an effect changes the length of what it processes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Timing {
-    /// Same length out (every effect that runs in place: the batch window and the CLI only take these).
+    /// Same length out (every effect that runs in place: the command line only take these).
     Same,
     /// The length changes with the values (Speed): it runs through `render`.
     Stretch,
@@ -75,9 +75,9 @@ pub trait Effect: Sync {
     fn timing(&self) -> Timing {
         Timing::Same
     }
-    /// Whether the batch window and the CLI take it: they run in place, so the effects that change the length or ring on do not
+    /// Whether the command line take it: they run in place, so the effects that change the length or ring on do not
     /// (unless they also work cut at the file's end, like a style's reverb).
-    fn in_batch(&self) -> bool {
+    fn in_place(&self) -> bool {
         self.timing() == Timing::Same
     }
     /// `process` that may change the length (a block effect's render step).
@@ -91,7 +91,7 @@ pub trait Effect: Sync {
     }
 }
 
-/// Registry order = processing order in batch and CLI.
+/// Registry order = processing order in the command line.
 pub static EFFECTS: &[&dyn Effect] = &[
     &basic::Mono,
     &basic::RemoveDc,
@@ -115,7 +115,7 @@ pub static EFFECTS: &[&dyn Effect] = &[
 
 /// What the right panel offers to add, to a block or a track, in this order: each does what no other one can. (Filter is an EQ with the highs down: songs that have one play and show it. A voice's style is its track's, fades are the block's handles.)
 pub const LIST: [&str; 9] = ["amplify", "speed", "pitch", "eq", "compressor", "drive", "pump", "echo", "reverb"];
-/// What mends a sound: the Effects menu.
+/// What mends a sound: the block menu's Clean up.
 pub const CLEAN_UP: [&str; 4] = ["denoise", "remove-dc", "normalize", "mono"];
 
 /// What of `LIST` is offered for the whole track `t`: what runs as the sound goes by. Without audio, not what its sound has knobs for.
@@ -207,7 +207,7 @@ pub fn check_values(effect: &dyn Effect, values: &[f32]) -> Result<()> {
     effect.params().iter().zip(values).try_for_each(|(param, v)| param.check(*v))
 }
 
-/// `apply` with any processing `f` (click repair, which needs to know where the audio sits). The batch window and the CLI only, which
+/// `apply` with any processing `f` (click repair, which needs to know where the audio sits). the command line only, which
 /// write a new file: in a song an effect is a step of the block's chain.
 /// `to_mono`: when the range covers the whole track, the result keeps only its first channel (the
 /// caller makes the project mono once every track is).

@@ -129,7 +129,7 @@ impl App {
         if self.selected_track().is_some() {
             self.live.send(e);
         }
-        self.record_note(e, self.struck_at());
+        self.record_note(e, self.struck_at(), Instant::now());
     }
 
     /// Notes an input played by itself since the last frame, each at its own time (one look at the clock: a chord stays together).
@@ -140,17 +140,20 @@ impl App {
         }
         let (now, pos, rate) = (Instant::now(), self.struck_at(), self.note_rec.as_ref().map_or(0, |r| r.rate));
         for (at, e) in played {
-            self.record_note(e, pos.saturating_sub((now.saturating_duration_since(at).as_secs_f64() * rate as f64) as u64));
+            self.record_note(e, pos.saturating_sub((now.saturating_duration_since(at).as_secs_f64() * rate as f64) as u64), at);
         }
     }
 
     /// A note that sounded at `pos` in the song: it goes into the take when one is recording on the selected track.
-    fn record_note(&mut self, e: NoteEvent, pos: u64) {
+    fn record_note(&mut self, e: NoteEvent, pos: u64, at: Instant) {
         // A take that starts while a voice is sung starts as loud as it is.
         match e {
             NoteEvent::Expression(_) => self.instr.swell[0] = e,
             NoteEvent::Brightness(_) => self.instr.swell[1] = e,
             _ => {}
+        }
+        if self.note_rec.is_none() {
+            self.hear(e, at);
         }
         let on_take = self.note_rec.as_ref().is_some_and(|r| self.selected_track().is_some_and(|(_, t)| t.id == r.take.track));
         if let Some(r) = self.note_rec.as_mut().filter(|_| on_take) {
@@ -159,6 +162,7 @@ impl App {
     }
 
     pub(super) fn start_note_recording(&mut self) {
+        self.sfx.stop();
         if !self.ensure_track() {
             return;
         }
@@ -205,10 +209,10 @@ impl App {
         }
         self.note_rec = Some(NoteRec { take, name, started: Instant::now(), rate, overdub, behind: None, audio, ahead: (Default::default(), Instant::now()), #[cfg(test)] clock: None });
         if self.instr.swell != instruments::NO_SWELL {
-            self.instr.swell.into_iter().for_each(|e| self.record_note(e, at));
+            self.instr.swell.into_iter().for_each(|e| self.record_note(e, at, Instant::now()));
         }
         // The mouse's melody sounds since before: it is in the take from its start.
-        self.instr.inputs[self.instr.input].held().into_iter().for_each(|e| self.record_note(e, at));
+        self.instr.inputs[self.instr.input].held().into_iter().for_each(|e| self.record_note(e, at, Instant::now()));
     }
 
     /// A sung take: the voice's audio goes to its own take file; in Notes the readings go to the notes' recovery file,

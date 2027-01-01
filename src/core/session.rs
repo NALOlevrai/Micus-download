@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
+    hash::{Hash, Hasher},
     io::{BufReader, BufWriter, Read, Write},
     path::{Component, Path, PathBuf, Prefix},
     sync::{Arc, Mutex},
@@ -246,8 +247,10 @@ pub struct UiState {
     pub track: Option<u64>,
     /// (track id, height) of tracks resized away from the default.
     pub track_heights: Vec<(u64, f32)>,
-    /// Files this song was exported to (the songs panel lists them), oldest first.
+    /// Files this song was exported to (the songs panel counts them), oldest first.
     pub exports: Vec<PathBuf>,
+    /// The last of them that holds the whole song (not a selection): the panel plays it while nothing changed since.
+    pub whole_export: Option<PathBuf>,
 }
 
 impl UiState {
@@ -278,6 +281,41 @@ pub struct Meta {
     /// Original files the song points at (a missing one gets a warning mark).
     pub files: Vec<PathBuf>,
     pub exports: Vec<PathBuf>,
+    /// The song as the panel draws it (`None`: written before this existed, see `lanes_of`).
+    pub lanes: Option<Vec<Lane>>,
+    pub whole: Option<PathBuf>,
+    /// What the song sounds like, as a hash, and since when (ms since 1970): an export as new as that holds this sound.
+    pub sound: u64,
+    pub since: u64,
+}
+
+/// A track of the mini picture: its colour and where its blocks are, as shares of the song's length.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Lane {
+    pub color: u8,
+    pub blocks: Vec<[f32; 2]>,
+}
+
+/// The mini picture of `p`. Blocks closer than a pixel of it are one.
+pub fn lanes(p: &Project) -> Vec<Lane> {
+    let len = p.len().max(1) as f64;
+    let lane = |(i, t): (usize, &Track)| {
+        let mut blocks: Vec<[f32; 2]> = Vec::new();
+        for b in &t.blocks {
+            let (a, z) = ((b.offset as f64 / len) as f32, (b.end() as f64 / len) as f32);
+            match blocks.last_mut() {
+                Some(last) if a - last[1] < 0.005 => last[1] = z,
+                _ => blocks.push([a, z]),
+            }
+        }
+        Lane { color: t.color.unwrap_or((i % TRACK_COLORS) as u8), blocks }
+    };
+    p.tracks.iter().enumerate().filter(|(_, t)| !t.blocks.is_empty()).map(lane).collect()
+}
+
+/// The mini picture of a song whose meta file has none: its index, read once (nothing is written).
+pub fn lanes_of(dir: &Path) -> Vec<Lane> {
+    restore(dir).ok().flatten().map(|s| lanes(&s.project)).unwrap_or_default()
 }
 
 impl Meta {
@@ -294,7 +332,7 @@ pub fn meta(dir: &Path) -> Option<Meta> {
     let index: Index = toml::from_str(&std::fs::read_to_string(dir.join(INDEX)).ok()?).ok()?;
     let frames = index.current.tracks.iter().flat_map(|t| &t.blocks).chain(&index.current.blocks).map(|b| b[0] + b[3]).max().unwrap_or(0);
     let files = index.sources.iter().filter(|s| !s.raw).filter_map(|s| s.file.as_ref().map(|f| f.path.clone())).collect();
-    Some(Meta { secs: frames as f64 / index.current.rate.max(1) as f64, files, exports: index.ui.exports })
+    Some(Meta { secs: frames as f64 / index.current.rate.max(1) as f64, files, exports: index.ui.exports, whole: index.ui.whole_export, ..Default::default() })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -841,6 +879,10 @@ fn build<'a>(ui: &UiState, current: &Project, undo: impl Iterator<Item = Step<'a
         secs: current.len() as f64 / current.sample_rate.max(1) as f64,
         files: current.sources().iter().filter(|s| s.raw.get().is_none()).filter_map(|s| s.file.as_ref().map(|f| f.path.clone())).collect(),
         exports: ui.exports.clone(),
+        lanes: Some(lanes(current)),
+        whole: ui.whole_export.clone(),
+        sound: 0,
+        since: 0,
     };
     let current = rec(current)?;
     let undo = recent(undo).into_iter().map(|(p, c)| Ok(StepRec { project: rec(p)?, changes: c.to_vec() })).collect::<Result<Vec<_>>>()?;
@@ -874,6 +916,15 @@ impl Prepared {
         std::fs::create_dir_all(dir)?;
         super::sys::write_synced(&dir.join(INDEX), &text)?;
         let _ = std::fs::remove_file(dir.join(VIEW)); // the index has a newer one
+        // The same sound as the last save keeps its date (a rename, an export, a scroll change nothing heard).
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        toml::to_string(&self.0.current).map_err(|e| Error::Msg(format!("session: {e}")))?.hash(&mut h);
+        self.1.sound = h.finish() >> 1; // TOML integers are signed
+        let old = std::fs::read_to_string(dir.join(META)).ok().and_then(|t| toml::from_str::<Meta>(&t).ok());
+        self.1.since = match old.filter(|o| o.sound == self.1.sound) {
+            Some(o) => o.since,
+            None => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
+        };
         let meta = toml::to_string(&self.1).map_err(|e| Error::Msg(format!("session: {e}")))?;
         super::sys::write_synced(&dir.join(META), &meta)?;
         let steps = self.0.undo.iter().chain(&self.0.redo).map(|s| &s.project);

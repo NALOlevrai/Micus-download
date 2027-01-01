@@ -41,10 +41,11 @@ const WIDE: f32 = 900.0;
 /// The list of sounds being shown: the search box, the Mine sound being renamed and the unfolded families of raw instruments.
 #[derive(Default)]
 pub struct ListState {
-    pub search: String,
+    /// Arrows pressed: lines to go down the list (up when negative).
+    pub step: isize,
     pub rename: Option<Rename>,
     pub open: Vec<&'static str>,
-    /// First frame: the search box takes the keyboard.
+    /// The sound that plays is brought in sight.
     pub fresh: bool,
 }
 
@@ -71,6 +72,8 @@ pub struct Instr {
     pub lib: Library,
     /// The list of sounds over the sound panel.
     pub list: Option<ListState>,
+    /// Sounds tried in the list: their one undo step is open.
+    pub trying: bool,
     pub save: Option<Save>,
     pub inputs: Vec<Box<dyn Input>>,
     /// The input shown in the strip.
@@ -127,7 +130,7 @@ impl Instr {
         let mut inputs = inputs::all();
         inputs.iter_mut().for_each(|i| i.set_feel(feel));
         let input = input.and_then(|n| inputs.iter().position(|i| i.name() == n)).unwrap_or(0);
-        Instr { swell: NO_SWELL, dir, lib, list: None, save: None, inputs, input, on: None, active: None, song: None, jump: true, arp_step: None, played: None, fx_held: None, fx_adding: false, fx_side: 0, tuning: None, panel_asked: false, fx_sel: Vec::new(), fx_open: false, fx_on_panel: false, drop_on_panel: false, panel: Rect::NOTHING, peaks: (0, Vec::new()), knob_rows: Vec::new(), #[cfg(test)] buttons: Vec::new(), #[cfg(test)] pad_rects: Vec::new(), #[cfg(test)] handle: Rect::NOTHING }
+        Instr { swell: NO_SWELL, dir, lib, list: None, trying: false, save: None, inputs, input, on: None, active: None, song: None, jump: true, arp_step: None, played: None, fx_held: None, fx_adding: false, fx_side: 0, tuning: None, panel_asked: false, fx_sel: Vec::new(), fx_open: false, fx_on_panel: false, drop_on_panel: false, panel: Rect::NOTHING, peaks: (0, Vec::new()), knob_rows: Vec::new(), #[cfg(test)] buttons: Vec::new(), #[cfg(test)] pad_rects: Vec::new(), #[cfg(test)] handle: Rect::NOTHING }
     }
 
     pub fn rescan(&mut self) {
@@ -215,7 +218,7 @@ impl App {
             let held = self.instr.input().held();
             self.instr.swell.into_iter().chain(held).for_each(|e| self.live.send(e));
         }
-        let modal = self.dialog.is_some() || self.settings_win.is_some() || self.link.is_some() || self.batch.is_some();
+        let modal = self.dialog.is_some() || self.settings_win.is_some() || self.link.is_some();
         // A text field (rename, search, preset name) gets the keys as text. An input that plays with keys lets go of its
         // notes then; the microphone does not use keys and goes on listening.
         let typing = modal || self.ctx.egui_wants_keyboard_input();
@@ -555,10 +558,11 @@ impl App {
         let open = self.settings.strip_open;
         let (mut notes, mut picked, mut toggle) = (Vec::new(), None, false);
         let (key, tempo) = (self.song_key(), self.song_tempo());
-        // All notes has no key; the chords of the gamepad and the mouse are always in one.
         let (sung, plays) = (self.recording_voice(), self.instr.inputs[self.instr.input].name());
-        let locked = [sung, sung || key.0 == 0 && ![inputs::GAMEPAD, inputs::MOUSE].contains(&plays)];
-        let mut song = (None, None, false);
+        let chords = [inputs::GAMEPAD, inputs::MOUSE].contains(&plays);
+        // The tempo serves the gamepad's cascade, and a Pump effect in the song.
+        let pumps = self.doc.as_ref().is_some_and(|d| d.ed.project().pump_tempo().is_some());
+        let mut song = inputs::Picked::default();
         let h = HANDLE_H + if open { STRIP_H } else { 0.0 };
         Panel::bottom("piano").exact_size(h + 1.0).frame(bar(HEADER_BG, 0)).show(ui, |ui| {
             let full = ui.max_rect();
@@ -617,7 +621,11 @@ impl App {
             let column = input.has_column();
             notes.extend(input.view(ui, view));
             if column {
-                song = inputs::song_rows(ui, inputs::split(view).1, key, tempo, locked, plays == inputs::MOUSE);
+                let shows = inputs::Shows { octave: input.octave_now(), scale: key.0, key: key.1, keyed: chords, two: plays == inputs::MOUSE, tempo: (plays == inputs::GAMEPAD || pumps).then_some(tempo), locked: sung };
+                song = inputs::song_block(ui, inputs::split(view).1, shows);
+                if song.octave != 0 {
+                    input.step_octave(song.octave);
+                }
             }
             #[cfg(test)]
             {
@@ -639,7 +647,7 @@ impl App {
         if let Some(feel) = self.instr.inputs[self.instr.input].feel_changed() {
             self.feel_changed(feel, false);
         }
-        let (key, bpm, end) = song;
+        let inputs::Picked { key, bpm, tempo_end: end, .. } = song;
         if let Some(key) = key {
             self.edit_key(true, key);
         }

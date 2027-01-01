@@ -75,7 +75,7 @@ fn drive_block_bubble() {
 
     // 2: small, centred under its block, with no effects in it: they are in the panel, on the block's side.
     let bx = ctl(&t.a().ctx, "box").unwrap();
-    t.check((bx.center().x - x).abs() < 1.0 && bx.width() < 160.0 && bx.height() < 220.0, format!("small and centred under the block ({bx:?}, the block's middle is at {x})"));
+    t.check((bx.center().x - x).abs() < 1.0 && bx.width() < 220.0 && bx.height() < 400.0, format!("small and centred under the block ({bx:?}, the block's middle is at {x})"));
     t.check(["name", "act:duplicate", "act:delete"].iter().all(|id| (spot(&t, id).x - bx.center().x).abs() < 1.0), "everything in it is centred");
     press_row(&mut t, "add");
     press_row(&mut t, "chip:drive");
@@ -326,7 +326,7 @@ fn drive_bubble_for_several_blocks() {
     t.check(fx_rows::ctl(&t.a().ctx, "bar:echo:0").is_some(), "the panel lists Echo although only two blocks have it");
     t.check(fx_rows::ctl(&t.a().ctx, "held:echo").is_some(), "Echo is marked n/N (2/3)");
     t.check(fx_rows::ctl(&t.a().ctx, "mixed:echo:0").is_some(), "its bar is mixed (\"—\" and a tick per block)");
-    t.check(ctl(&t.a().ctx, "act:reverse").is_some() && ctl(&t.a().ctx, "act:delete").is_none(), "only Reverse is offered for several blocks");
+    t.check(ctl(&t.a().ctx, "act:reverse").is_some() && ctl(&t.a().ctx, "act:duplicate").is_none(), "what works on several blocks is offered, not Duplicate");
 
     // A bar drag sets one value on all three (adding Echo to block 3), in one undo step.
     let before = fingerprint(t.project());
@@ -450,6 +450,7 @@ fn drive_panel_effects() {
     let dir = test_dir("panel-fx");
     let tone = tone_file(&dir, "panel.wav", 6.0, 44_100, false);
     let mut t = T::new(Setup { name: "panel-fx", file: Some(tone), ..Default::default() });
+    t.app().settings.more_open = false;
     let rate = t.project().sample_rate as u64;
     let cut = edit::split_at(t.project(), &[0], 3 * rate).expect("a block to cut").project;
     t.app().doc.as_mut().unwrap().ed.apply(edit::Edit { project: cut, changes: vec![] }).unwrap();
@@ -583,13 +584,13 @@ fn drive_panel_effects() {
     t.settle();
     t.frames(3);
     t.check(sound_ctl(&t.a().ctx, "volume").is_some(), "a track of notes shows its knobs");
-    // Its effects are one line, that opens over the knobs, without what the sound has knobs for.
+    // Its effects are one line under the knobs, that opens, without what the sound has knobs for.
     let line = sound_ctl(&t.a().ctx, "fx-line").expect("the line");
     t.check((line.height() - 24.0).abs() < 0.5 && !t.a().instr.fx_open, "one line, shut");
     let knob = sound_ctl(&t.a().ctx, "volume").unwrap().top();
     t.click(line.center().x, line.center().y);
     press(&mut t, "add");
-    t.check(sound_ctl(&t.a().ctx, "volume").unwrap().top() > knob + 20.0, "open, it pushes the knobs down");
+    t.check(line.top() > knob, "the line is under the knobs");
     press(&mut t, "chip:compressor");
     t.check(t.project().tracks[1].fx.get("compressor").is_some(), "Compressor on the notes' track");
     // C3: its block's side too: an echo on the block of notes, which stays notes.

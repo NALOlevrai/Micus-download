@@ -70,8 +70,8 @@ fn drive_songs() {
     t.check(t.len() == len && t.project().tracks[0].blocks.len() == 1, format!("undo still works after a switch ({} frames)", t.len()));
     t.ctrl(Key::Y);
     t.check(t.len() == len, "and so does redo");
-    // 5: the + New button on the SONGS row (top right of the 240 wide panel, under the menu bar).
-    t.click(197.0, 71.0);
+    // 5: the + New button on the SONGS row (top right of the 240 wide panel).
+    t.click(197.0, 40.0);
     t.settle();
     t.check(t.doc().temp && t.session() != first, "+ New on the SONGS row opened a blank song");
     t.app().open_now(two.clone());
@@ -107,9 +107,9 @@ fn drive_songs() {
     t.act(Action::DeleteSong(b.clone()));
     t.check(t.session() == a && t.len() == 6 * 44_100 && !b.exists(), "deleting the open song opened the next one, with its audio");
     // 8: fold and unfold the panel with its button.
-    t.click(24.0, 71.0);
+    t.click(24.0, 40.0);
     t.check(t.a().settings.songs_folded, "the fold button folds the panel");
-    t.click(24.0, 71.0);
+    t.click(24.0, 40.0);
     t.check(!t.a().settings.songs_folded, "and unfolds it");
     t.finish();
 }
@@ -273,30 +273,7 @@ fn drive_songs_pack() {
     t.app().import_pack(dest.clone());
     t.settle();
     t.check(name_of(&t.session()) == "Night drive (2)", format!("opening it again numbers the song: {}", name_of(&t.session())));
-    t.check(songs::list(&root(&t), None).len() >= 3, "three songs in the library");
-    t.finish();
-}
-
-/// The left panel in two parts: the open song's files sit under it, and the divider moves and is remembered.
-#[test]
-fn drive_songs_panel_split() {
-    let mut t = T::new(Setup { name: "songs-split", panel: true, ..Default::default() });
-    t.app().settings.freesound_key = "test-key".into();
-    let root = root(&t);
-    let open = t.session();
-    let mut list = crate::gui::uitest::fixtures::songs_list(&root, false);
-    list[0].dir = open;
-    t.app().songs_pinned = true;
-    t.app().songs = list;
-    t.frames(3);
-    let before = t.a().settings.songs_split;
-    t.check((before - 0.4).abs() < 1e-6, "the divider starts at 40 %");
-    // Drag the divider (a line about 40 % down the panel) 100 px down.
-    let h = t.h.ctx.content_rect();
-    let y = h.top() + 45.0 + (h.height() - 45.0) * 0.4;
-    t.drag(&[(120.0, y), (120.0, y + 50.0), (120.0, y + 100.0)]);
-    let after = t.a().settings.songs_split;
-    t.check(after > before + 0.05, format!("dragging the divider changes the split ({before:.2} -> {after:.2})"));
+    t.check(songs::list(&root(&t), None, &Default::default()).len() >= 3, "three songs in the library");
     t.finish();
 }
 

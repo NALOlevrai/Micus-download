@@ -31,13 +31,17 @@ pub const WIDTH: f32 = 300.0;
 const MIDDLE_MIN: f32 = 620.0;
 /// The title of a part of the panel.
 const HEAD_H: f32 = 24.0;
-/// The knob groups, top to bottom: title, then its setting ids, `PER_ROW` to a row from the left.
+/// The knobs always under the square.
+const QUICK: [&str; 8] = ["volume", "octave", "attack", "drive", "vibrato", "chorus", "echo", "reverb"];
+/// The knobs under "More", top to bottom: title, then its setting ids, `PER_ROW` to a row from the left.
 const LAYOUT: [(&str, &[&str]); 4] = [
-    ("Main", &["volume", "brightness", "resonance", "octave", "drive", "echo", "reverb", "clarity"]),
-    ("Envelope", &["attack", "decay", "sustain", "release", "bend", "movement", "fenv", "bloom"]),
-    ("Movement", &["vibrato", "tremolo", "glide", "chorus"]),
+    ("Main", &["brightness", "resonance", "clarity"]),
+    ("Envelope", &["decay", "sustain", "release", "bend", "movement", "fenv", "bloom"]),
+    ("Movement", &["tremolo", "glide"]),
     ("Character", &["shape", "metal", "ratio", "noise", "unison", "width", "sub", "vowel"]),
 ];
+/// Height of the dark/bright, short/long square.
+const SQUARE_H: f32 = 110.0;
 /// The one grid of the panel's knobs, and the VOICE section's.
 const PER_ROW: usize = 4;
 const VOICE_PER_ROW: usize = 5;
@@ -70,6 +74,8 @@ enum Ev {
     Rename(String, String),
     Delete(String),
     Fold,
+    /// "More" opens or shuts.
+    More,
     /// What a row of the Effects section asked for, about the whole track (`true`) or about `picks`.
     Fx(bool, bubble::Act),
     /// The side of `Track | Block`.
@@ -143,30 +149,21 @@ fn drop_row(ui: &mut Ui, out: &mut Vec<Ev>) {
     }
 }
 
-/// The list of every sound: the search box, My sounds (a right-click offers Rename and Delete), the Micus sounds by family, the raw
-/// instruments by folded family and "Drop a sample". `preset` or `raw` is the one that plays. A search looks in the folded families too.
+/// The list of every sound (it stays open, the keyboard plays; the arrows go up and down it): My sounds (a right-click offers Rename and Delete), the Micus sounds by family, the raw
+/// instruments by folded family and "Drop a sample". `preset` or `raw` is the one that plays. Finding one by name is the app's one search.
 fn sound_list(ui: &mut Ui, lib: &Library, st: &mut ListState, preset: Option<&str>, raw: Option<u8>, out: &mut Vec<Ev>) {
     let fresh = std::mem::take(&mut st.fresh);
-    let id = ui.make_persistent_id("sound-search");
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), BUTTON_H), Sense::hover());
-    let row = row.shrink2(vec2(PAD, 0.0));
-    let field = ui.put(row, text_field(ui, id, &mut st.search).hint_text("Search").desired_width(row.width()).min_size(row.size()));
-    if fresh {
-        field.request_focus();
-    }
-    ui.add_space(6.0);
-    let q = st.search.trim().to_lowercase();
-    let hit = |name: &str| name.to_lowercase().contains(&q);
+    // Every line drawn, in order, for the arrows.
+    let mut lines: Vec<(bool, Ev)> = Vec::new();
     let drop_under = ui.available_height() > DROP_ROOM;
     let room = ui.available_height() - if drop_under { DROP_H } else { 0.0 };
     let mut area = ScrollArea::vertical().auto_shrink([false, false]).max_height(room);
-    if fresh || field.changed() {
+    if fresh {
         area = area.vertical_scroll_offset(0.0);
     }
     area.show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        let (mine, made): (Vec<&Preset>, Vec<&Preset>) = lib.presets.iter().filter(|p| hit(&p.name)).partition(|p| p.mine);
-        let raws: Vec<u8> = gm::list().iter().copied().filter(|v| hit(gm::name(*v as f32))).collect();
+        let (mine, made): (Vec<&Preset>, Vec<&Preset>) = lib.presets.iter().partition(|p| p.mine);
         for (title, presets) in [("My sounds", &mine), ("Micus sounds", &made)] {
             if presets.is_empty() {
                 continue;
@@ -184,6 +181,7 @@ fn sound_list(ui: &mut Ui, lib: &Library, st: &mut ListState, preset: Option<&st
                     continue;
                 }
                 let (r, resp) = sound_row(ui, "sound", &p.name, preset == Some(&p.name), fresh);
+                lines.push((preset == Some(&p.name), Ev::Preset(p.name.clone())));
                 if resp.clicked() {
                     out.push(Ev::Preset(p.name.clone()));
                 }
@@ -203,28 +201,24 @@ fn sound_list(ui: &mut Ui, lib: &Library, st: &mut ListState, preset: Option<&st
                 }
             }
         }
-        if !raws.is_empty() {
+        {
             ui.add_space(8.0);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), BIG_H), Sense::hover());
             mark(ui, "raw-title", r);
             big_title(ui, r, "Raw instruments");
-            for family in raws.chunk_by(|a, b| gm::group(*a) == gm::group(*b)) {
-                let name = gm::group(family[0]);
-                if !q.is_empty() {
-                    family_title(ui, name);
-                } else if !fold_row(ui, name, &mut st.open) {
+            for family in gm::list().chunk_by(|a, b| gm::group(*a) == gm::group(*b)) {
+                if !fold_row(ui, gm::group(family[0]), &mut st.open) {
                     continue;
                 }
                 for &v in family {
-                    if sound_row(ui, "raw", gm::name(v as f32), raw == Some(v), fresh).1.clicked() {
+                    let (r, resp) = sound_row(ui, "raw", gm::name(v as f32), raw == Some(v), fresh);
+                    ui.painter().text(pos2(r.right() - PAD, r.center().y), Align2::RIGHT_CENTER, "raw", FontId::proportional(11.0), MUTED);
+                    lines.push((raw == Some(v), Ev::Instrument(v)));
+                    if resp.clicked() {
                         out.push(Ev::Instrument(v));
                     }
                 }
             }
-        }
-        if mine.is_empty() && made.is_empty() && raws.is_empty() {
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW_H), Sense::hover());
-            ui.painter().text(pos2(r.left() + PAD, r.center().y), Align2::LEFT_CENTER, "No sound found", FontId::proportional(13.0), MUTED);
         }
         if !drop_under {
             drop_row(ui, out);
@@ -232,6 +226,15 @@ fn sound_list(ui: &mut Ui, lib: &Library, st: &mut ListState, preset: Option<&st
     });
     if drop_under {
         drop_row(ui, out);
+    }
+    let step = std::mem::take(&mut st.step);
+    if step != 0 && !lines.is_empty() {
+        let now = lines.iter().position(|l| l.0);
+        let to = now.map_or(0, |i| (i as isize + step).clamp(0, lines.len() as isize - 1) as usize);
+        if now != Some(to) {
+            out.push(lines.swap_remove(to).1);
+            st.fresh = true; // in sight next frame
+        }
     }
 }
 
@@ -298,12 +301,12 @@ pub fn ctl(ctx: &egui::Context, id: &str) -> Option<Rect> {
     ctx.data(|d| d.get_temp::<Ctl>(egui::Id::NULL.with(("ctl", id)))).map(|c| c.0)
 }
 
-/// One knob of radius `kr` (the shared `theme::knob`). Dim when it would change nothing now.
+/// One knob of radius `kr` (the shared `theme::knob`).
 fn knob(ui: &mut Ui, cell: Rect, kr: f32, i: usize, p: &Param, sound: &Sound, out: &mut Vec<Ev>) {
     let c = pos2(cell.center().x, cell.top() + kr + 4.0);
     let (v, t) = (sound.0[i], p.to_pos(sound.0[i]));
-    let (idle, step) = (sound.idle(p), p.step() / (p.max - p.min));
-    let turn = super::theme::knob(ui, ui.make_persistent_id(("knob", p.id)), c, kr, step, "", "", Dial { t, accent: accent(ui), lit: false, idle });
+    let step = p.step() / (p.max - p.min);
+    let turn = super::theme::knob(ui, ui.make_persistent_id(("knob", p.id)), c, kr, step, "", "", Dial { t, accent: accent(ui), lit: false, idle: false });
     mark(ui, p.id, turn.rect);
     if turn.reset {
         out.push(Ev::Set(i, p.default));
@@ -316,9 +319,70 @@ fn knob(ui: &mut Ui, cell: Rect, kr: f32, i: usize, p: &Param, sound: &Sound, ou
     if turn.end {
         out.push(Ev::End);
     }
-    let fade = |c: Color32| if idle { c.gamma_multiply(0.4) } else { c };
     let (text, color) = if turn.lit { (p.show(v), TEXT) } else { (p.label.to_string(), MUTED) };
-    ui.painter().text(pos2(cell.center().x, cell.top() + 2.0 * kr + 16.0), Align2::CENTER_CENTER, text, FontId::proportional(11.0), fade(color));
+    ui.painter().text(pos2(cell.center().x, cell.top() + 2.0 * kr + 16.0), Align2::CENTER_CENTER, text, FontId::proportional(11.0), color);
+}
+
+/// Where a sound is in the square: dark to bright (Brightness), short to long (Decay and Release, as far along their knobs).
+fn place(s: &Sound) -> (f32, f32) {
+    let t = |id| PARAMS[index(id)].to_pos(s.0[index(id)]);
+    (t("brightness"), (t("decay") + t("release")) / 2.0)
+}
+
+/// The settings that take the sound to `to`: Brightness, and Decay and Release both moved by as much. Each is worked out from `from`, the
+/// sound as the drag began, so coming back gives it back exactly. Only what differs from `now` is written.
+fn moved(from: &Sound, now: &Sound, to: (f32, f32)) -> Vec<(usize, f32)> {
+    let at = place(from);
+    let (dx, dy) = (to.0 - at.0, to.1 - at.1);
+    [("brightness", dx), ("decay", dy), ("release", dy)]
+        .into_iter()
+        .filter_map(|(id, d)| {
+            let (i, p) = (index(id), &PARAMS[index(id)]);
+            let v = if d.abs() > 0.002 { p.from_pos(p.to_pos(from.0[i]) + d) } else { from.0[i] };
+            (v != now.0[i]).then_some((i, v))
+        })
+        .collect()
+}
+
+/// The square: one point to drag, a ring where the sound started (`base`); a middle click goes back there.
+fn square(ui: &mut Ui, sound: &Sound, base: &Sound, out: &mut Vec<Ev>) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), SQUARE_H + 10.0), Sense::hover());
+    let r = row.shrink2(vec2(PAD, 5.0));
+    mark(ui, "square", r);
+    let resp = ui.interact(r, ui.make_persistent_id("square"), Sense::click_and_drag());
+    let inner = r.shrink2(vec2(54.0, 19.0)); // the point never covers a word
+    let spot = |(x, y): (f32, f32)| pos2(inner.left() + x * inner.width(), inner.bottom() - y * inner.height());
+    let p = ui.painter();
+    p.rect_filled(r, RADIUS, CANVAS);
+    p.rect_stroke(r, RADIUS, Stroke::new(1.0, BORDER_STRONG), egui::StrokeKind::Inside);
+    p.hline(r.left() + 46.0..=r.right() - 52.0, r.center().y, Stroke::new(1.0, BORDER));
+    p.vline(r.center().x, r.top() + 20.0..=r.bottom() - 20.0, Stroke::new(1.0, BORDER));
+    for (at, align, word) in [(r.center_top() + vec2(0.0, 5.0), Align2::CENTER_TOP, "Long"), (r.center_bottom() - vec2(0.0, 5.0), Align2::CENTER_BOTTOM, "Short"), (r.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, "Dark"), (r.right_center() - vec2(9.0, 0.0), Align2::RIGHT_CENTER, "Bright")] {
+        p.text(at, align, word, FontId::proportional(11.0), MUTED);
+    }
+    p.circle_stroke(spot(place(base)), 5.0, Stroke::new(1.2, MUTED));
+    p.circle_filled(spot(place(sound)), 8.0, accent(ui));
+    if resp.middle_clicked() {
+        for id in ["brightness", "decay", "release"] {
+            let i = index(id);
+            out.push(Ev::Set(i, base.0[i]));
+        }
+        out.push(Ev::End);
+        return;
+    }
+    let held = resp.dragged_by(egui::PointerButton::Primary) || resp.drag_stopped_by(egui::PointerButton::Primary) || resp.clicked();
+    let start = resp.id.with("start");
+    if !held {
+        ui.data_mut(|d| d.remove::<Sound>(start));
+    }
+    if let Some(at) = resp.interact_pointer_pos().filter(|_| held) {
+        let from = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(start, || *sound));
+        let to = (((at.x - inner.left()) / inner.width()).clamp(0.0, 1.0), ((inner.bottom() - at.y) / inner.height()).clamp(0.0, 1.0));
+        out.extend(moved(&from, sound, to).into_iter().map(|(i, v)| Ev::Set(i, v)));
+    }
+    if resp.clicked() || resp.drag_stopped() {
+        out.push(Ev::End);
+    }
 }
 
 /// The title of a part of the panel, with a thin line to the right edge: the same gap above and below each one.
@@ -355,9 +419,13 @@ fn cell_of(r: Rect, k: usize, per: usize) -> Rect {
     Rect::from_min_size(pos2(r.left() + PAD + k as f32 * w, r.top()), vec2(w, KNOB_H))
 }
 
-/// Knobs on the grid (see `LAYOUT`), under their title. Adds where each row ends to `ends`.
+/// Knobs on the grid (see `QUICK` and `LAYOUT`), under their title if they have one: those that would do nothing for this sound
+/// are not there. Adds where each row ends to `ends`.
 fn knob_group(ui: &mut Ui, name: &str, ids: &[&str], sound: &Sound, ends: &mut Vec<f32>, out: &mut Vec<Ev>) {
-    section_title(ui, name);
+    let ids: Vec<&str> = ids.iter().copied().filter(|id| !sound.idle(&PARAMS[index(id)])).collect();
+    if !name.is_empty() && !ids.is_empty() {
+        section_title(ui, name);
+    }
     for row in ids.chunks(PER_ROW) {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), KNOB_H), Sense::hover());
         for (k, id) in row.iter().enumerate() {
@@ -927,6 +995,7 @@ impl App {
     }
 
     pub(super) fn sound_panel(&mut self, ui: &mut Ui) {
+        self.end_trying(); // the track it was about may be gone
         // The microphone on Voice: the section is there before the first take.
         let on_voice = self.on_voice();
         let armed = on_voice.then(VoiceSet::natural);
@@ -956,6 +1025,8 @@ impl App {
             (_, p) => p.is_some_and(|p| p.sound.differs(&sound)),
         };
         let title = Title { name: self.instr.title(&instrument), raw: raw.is_some(), mine: preset.is_some_and(|p| p.mine), modified };
+        let base = self.base_sound(&instrument.preset, &sound);
+        let more_open = self.settings.more_open;
         let mut evs: Vec<Ev> = Vec::new();
         let picks = if folded { Vec::new() } else { self.fx_picks(ui) };
         let can_edit = !self.busy() && !self.recording() && self.doc.as_ref().is_some_and(|d| d.find.is_none());
@@ -1073,24 +1144,33 @@ impl App {
                         ui.painter().hline(line.left() + PAD..=line.right() - PAD, line.center().y, Stroke::new(1.0, BORDER_STRONG));
                     }
                     name_row(ui, instr, &title, colour, &mut evs);
-                    // Under the sound it comes after. One line: the knobs keep the room.
+                    if sample {
+                        source_zone(ui, &sound, &mut instr.peaks, &mut evs);
+                        sample_row(ui, &sound, &mut evs);
+                    }
+                    square(ui, &sound, &base, &mut evs);
+                    knob_group(ui, "", &QUICK, &sound, &mut ends, &mut evs);
+                    if fold_line(ui, "more", "More", more_open) {
+                        evs.push(Ev::More);
+                    }
+                    if more_open {
+                        for (name, rows) in LAYOUT {
+                            knob_group(ui, name, rows, &sound, &mut ends, &mut evs);
+                        }
+                        reset_row(ui, &mut evs);
+                    }
+                    // Under the sound, the effects are one line: the knobs keep the room.
                     if let Some(view) = fx.as_ref().filter(|_| !audio) {
                         let n = view.rows.len();
                         if fold_line(ui, "fx-line", &if n > 0 { format!("Effects  {n}") } else { "Effects".into() }, instr.fx_open) {
                             instr.fx_open = !instr.fx_open;
                         }
+                        // Its line counts as a row: the section pinned below makes room for it.
+                        ends.push(ui.cursor().top() + 4.0 - ui.min_rect().top());
                         if instr.fx_open {
                             effects_section(ui, view, can_edit, &mut instr.fx_adding, &mut evs);
                         }
                     }
-                    if sample {
-                        source_zone(ui, &sound, &mut instr.peaks, &mut evs);
-                        sample_row(ui, &sound, &mut evs);
-                    }
-                    for (name, rows) in LAYOUT {
-                        knob_group(ui, name, rows, &sound, &mut ends, &mut evs);
-                    }
-                    reset_row(ui, &mut evs);
                 }
                 ui.add_space(4.0);
                 if last {
@@ -1122,6 +1202,52 @@ impl App {
                     (self.instr.fx_side, self.instr.fx_adding) = (side, false);
                 }
                 ev => self.sound_event(ev, &title.name),
+            }
+        }
+        self.end_trying();
+    }
+
+    /// The sounds tried in the list are one undo step: it closes with the list.
+    fn end_trying(&mut self) {
+        if self.instr.list.is_none() && std::mem::take(&mut self.instr.trying) && let Some(d) = &mut self.doc {
+            d.ed.end_tweak();
+        }
+    }
+
+    /// The selected track takes a sound tried in the open list: heard at once, its notes too.
+    pub(super) fn try_sound(&mut self, f: impl FnOnce(&mut Instrument)) {
+        self.instr.trying = true;
+        self.edit_instrument(false, f);
+        if let Some(d) = &mut self.doc {
+            d.ed.hear_tweak();
+            if self.player.is_playing() {
+                self.player.set_project(Some(self.hush.heard(&d.ed)), &[]);
+            }
+        }
+    }
+
+    /// The sound the one on the track started from: its preset's while it still is that instrument or sample, else that one's own settings.
+    fn base_sound(&self, preset: &str, cur: &Sound) -> Sound {
+        // Only the preset this sound still comes from (same instrument and sample): a raw instrument has none, dropping a
+        // sample keeps the old preset name, and those get their own settings (`reset`).
+        super::instruments::preset_sound(&self.instr.lib, preset).filter(|s| s.sample() == cur.sample() && s.instrument() == cur.instrument()).unwrap_or_else(|| {
+            let mut s = *cur;
+            s.reset();
+            s
+        })
+    }
+
+    /// The selected track takes preset `name` (one undo step).
+    pub(super) fn pick_preset(&mut self, name: String) {
+        self.bank_retry();
+        if let Some(s) = super::instruments::preset_sound(&self.instr.lib, &name) {
+            let set = |ins: &mut Instrument| {
+                ins.preset = name;
+                ins.sound = s;
+            };
+            match self.instr.list {
+                Some(_) => self.try_sound(set),
+                None => self.edit_instrument(true, set),
             }
         }
     }
@@ -1178,31 +1304,15 @@ impl App {
                 }
             }
             Ev::Arp(style) => self.edit_arp(false, style),
-            Ev::Instrument(v) => {
-                self.instr.list = None;
-                self.pick_instrument(v);
-            }
+            Ev::Instrument(v) => self.pick_instrument(v),
             Ev::ChooseSample => self.queue.push(super::Action::ChooseSample),
             // A preset takes the sound whole: a dropped sample goes.
-            Ev::Preset(name) => {
-                self.instr.list = None;
-                self.bank_retry();
-                if let Some(s) = super::instruments::preset_sound(&self.instr.lib, &name) {
-                    self.edit_instrument(true, |ins| {
-                        ins.preset = name;
-                        ins.sound = s;
-                    });
-                }
-            }
+            Ev::Preset(name) => self.pick_preset(name),
             Ev::Reset => {
                 // The knobs go back to the current instrument's own values (synth or recorded); defaults when it has none.
                 let Some((preset, cur)) = self.selected_track().map(|(_, t)| (t.instrument.preset.clone(), t.instrument.sound)) else { return };
-                // Only the preset this sound still comes from (same instrument and sample): a raw instrument has none, dropping a
-                // sample keeps the old preset name, and those get their own settings (`reset`).
-                match super::instruments::preset_sound(&self.instr.lib, &preset).filter(|s| s.sample() == cur.sample() && s.instrument() == cur.instrument()) {
-                    Some(s) => self.edit_instrument(true, |ins| ins.sound.reset_knobs_to(&s)),
-                    None => self.edit_instrument(true, |ins| ins.sound.reset()),
-                }
+                let base = self.base_sound(&preset, &cur);
+                self.edit_instrument(true, |ins| ins.sound.reset_knobs_to(&base));
             }
             Ev::ToggleList => {
                 if self.instr.list.take().is_none() {
@@ -1230,8 +1340,13 @@ impl App {
             Ev::Rename(old, new) => self.rename_sound(&old, &new),
             Ev::Delete(name) => self.delete_sound(&name),
             Ev::Fx(..) | Ev::FxSide(_) => {} // `sound_panel` carries them out
+            Ev::More => {
+                self.settings.more_open = !self.settings.more_open;
+                self.save_settings();
+            }
             Ev::Fold => {
                 let open = self.sound_hidden();
+                self.instr.list = None; // folded, it is not there to close
                 (self.settings.sound_panel_folded, self.instr.panel_asked) = (false, false);
                 if open {
                     self.instr.panel_asked = self.sound_hidden();

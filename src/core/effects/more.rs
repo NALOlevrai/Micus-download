@@ -119,7 +119,7 @@ impl Effect for Pump {
         &[Param { key: "depth", label: "Depth", default: 60.0, min: 0.0, max: 100.0, unit: "%" }, Param { key: "tempo", label: "Tempo", default: TEMPO, min: TEMPOS.0, max: TEMPOS.1, unit: "bpm" }]
     }
     /// A beat needs a song.
-    fn in_batch(&self) -> bool {
+    fn in_place(&self) -> bool {
         false
     }
     fn process(&self, audio: &mut [Vec<f32>], rate: u32, values: &[f32], ctl: &TaskCtl) -> Result<()> {

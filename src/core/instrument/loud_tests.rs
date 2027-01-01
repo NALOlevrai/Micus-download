@@ -293,7 +293,7 @@ fn played(sound: Sound, h: Hand) -> (f32, f32) {
 }
 
 fn roles() -> Vec<(String, Vec<f32>, Vec<f32>)> {
-    use pad::{A, B, LB, RB, X};
+    use pad::{A, LB, RB, X};
     let hands = |sound: Sound| {
         let p = |h: Hand| played(sound, h).0;
         let lead = p(Hand { heard: Some(Part::Lead), ..HAND });
@@ -306,14 +306,13 @@ fn roles() -> Vec<(String, Vec<f32>, Vec<f32>)> {
             p(Hand { buttons: A, heard: Some(Part::Bass), ..HAND }),
             p(Hand { buttons: X, heard: Some(Part::Arp), ..HAND }),
             p(Hand { buttons: X, heard: Some(Part::Lead), ..HAND }),
-            p(Hand { buttons: B, heard: Some(Part::Answer), ..HAND }),
             p(Hand { buttons: LB, heard: Some(Part::Lead), ..HAND }),
             p(Hand { buttons: LB, heard: Some(Part::Chord), ..HAND }),
             p(Hand { buttons: RB, heard: Some(Part::Lead), ..HAND }),
             p(Hand { buttons: RB, heard: Some(Part::Chord), ..HAND }),
             p(HAND),
         ];
-        let limits = [played(sound, HAND).1, played(sound, Hand { buttons: X, ..HAND }).1, played(sound, Hand { buttons: X | A | B, ..HAND }).1, played(sound, Hand { buttons: LB, ..HAND }).1];
+        let limits = [played(sound, HAND).1, played(sound, Hand { buttons: X, ..HAND }).1, played(sound, Hand { buttons: X | A, ..HAND }).1, played(sound, Hand { buttons: LB, ..HAND }).1];
         out.iter_mut().enumerate().filter(|(i, _)| *i != 1).for_each(|(_, v)| *v -= lead);
         (out, limits.iter().map(|g| 20.0 * g.log10()).collect())
     };
@@ -328,7 +327,7 @@ fn roles() -> Vec<(String, Vec<f32>, Vec<f32>)> {
 #[test]
 #[ignore = "a table"]
 fn role_table() {
-    const WHAT: [&str; 14] = ["alone", "LEAD", "ch.alone", "chord", "bass", "walk", "arp", "le/arp", "answer", "LB lead", "LB ch", "RB lead", "RB ch", "all"];
+    const WHAT: [&str; 13] = ["alone", "LEAD", "ch.alone", "chord", "bass", "walk", "arp", "le/arp", "LB lead", "LB ch", "RB lead", "RB ch", "all"];
     let all = roles();
     println!("{:<24}{}  | limiter: plain, X, X+A+B, LB", "", WHAT.map(|w| format!("{w:>8}")).join(""));
     for (name, v, lim) in &all {
@@ -685,7 +684,7 @@ fn all_roles(recorded: bool) {
         let p = |h: Hand| played(*s, h);
         let lead = p(Hand { heard: Some(Part::Lead), ..HAND }).0;
         let mut wrong = Vec::new();
-        for (what, by, near, h) in [("chord", 4.5, 3.5, Hand { heard: Some(Part::Chord), ..HAND }), ("answer", -6.5, if *name == "Muted guitar" { 5.5 } else { 4.0 }, Hand { buttons: pad::B, heard: Some(Part::Answer), ..HAND }), ("bass", -8.0, 6.0, Hand { heard: Some(Part::Bass), ..HAND })] {
+        for (what, by, near, h) in [("chord", 4.5, 3.5, Hand { heard: Some(Part::Chord), ..HAND }), ("bass", -8.0, 6.0, Hand { heard: Some(Part::Bass), ..HAND })] {
             let v = p(h).0 - lead;
             if (v - by).abs() > near {
                 wrong.push(format!("{name}: {what} {v:.1} dB from the melody"));

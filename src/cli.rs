@@ -1,8 +1,8 @@
-//! Headless CLI: `micus info`, `process`, `batch`, `import` and `mix`. Results on stdout, progress and
+//! Headless CLI: `micus info`, `process`, `import` and `mix`. Results on stdout, progress and
 //! errors on stderr. Exit codes: 0 ok, 1 processing error, 2 bad arguments.
 
 use crate::core::{
-    batch::{self, Batch, FileState, Plan}, decode, edit, encode, export, link, log, model::{Project, Source, MAX_DB, MIN_DB}, settings::Settings,
+    steps::{self, Plan}, decode, edit, encode, export, link, log, model::{Project, Source, MAX_DB, MIN_DB}, settings::Settings,
     task::{Task, TaskCtl}, tools::{self, Tool}, Error,
 };
 use clap::{parser::ValueSource, value_parser, Arg, ArgAction, ArgMatches, Command};
@@ -10,11 +10,10 @@ use std::{
     ffi::OsString,
     io::IsTerminal,
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
-    time::Duration,
+    sync::{atomic::{AtomicBool, Ordering}, Arc},
 };
 
-const SUBCOMMANDS: &[&str] = &["info", "process", "batch", "import", "mix", "help", "--help", "-h", "--version", "-V"];
+const SUBCOMMANDS: &[&str] = &["info", "process", "import", "mix", "help", "--help", "-h", "--version", "-V"];
 
 /// True when the first argument is a CLI subcommand (or help/version); anything else opens the GUI.
 pub fn is_cli(args: &[OsString]) -> bool {
@@ -44,16 +43,7 @@ fn command() -> Command {
         .arg(seconds("trim-start", "Remove N seconds from the start (runs before effects)"))
         .arg(seconds("trim-end", "Remove N seconds from the end (runs before effects)"))
         .arg(overwrite());
-    let batch = Command::new("batch")
-        .about("Run the same steps on many files; each one is saved in the output folder under its own name")
-        .arg(Arg::new("inputs").required(true).num_args(1..).value_name("FOLDER_OR_FILES").value_parser(value_parser!(PathBuf))
-            .help("Sound or video files, or folders (the sound and video files directly inside)"))
-        .arg(Arg::new("output").short('o').long("output").required(true).value_name("FOLDER").value_parser(value_parser!(PathBuf))
-            .help("Output folder, created if missing. Name: input name + new extension, _1, _2... if taken. Inputs are never overwritten"))
-        .arg(Arg::new("format").long("format").value_name("FORMAT").default_value("same").value_parser(["mp3", "ogg", "wav", "flac", "same"])
-            .help("Output format. same: the input's (a format Micus cannot write becomes MP3, or FLAC if lossless)"))
-        .arg(seconds("trim-start", "Remove N seconds from the start (runs before effects)"))
-        .arg(seconds("trim-end", "Remove N seconds from the end (runs before effects)"));
+
     let time = |id: &'static str, help: &'static str| Arg::new(id).long(id).value_name("MM:SS").help(help);
     let import = Command::new("import")
         .about("Import the sound of a web link or a video file, apply effects and export it")
@@ -83,7 +73,6 @@ fn command() -> Command {
         .subcommand(Command::new("info").about("Show duration, format and levels of a sound file").arg(file())
             .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).help("Machine-readable output")))
         .subcommand(effect_args(process))
-        .subcommand(effect_args(batch))
         .subcommand(effect_args(import))
         .subcommand(mix);
     #[cfg(feature = "dev")]
@@ -96,7 +85,7 @@ fn command() -> Command {
 /// One flag per step of the effect list, generated from it; they run in list order whatever the
 /// command-line order. The flag carries the first parameter, later ones get flags of their own.
 fn effect_args(mut cmd: Command) -> Command {
-    for step in batch::all_steps() {
+    for step in steps::all_steps() {
         let params = step.params();
         let mut a = Arg::new(step.key()).long(step.key());
         match params.first().filter(|_| step.flag_takes_value()) {
@@ -146,7 +135,6 @@ pub fn run(args: Vec<OsString>) -> i32 {
     let r = match m.subcommand() {
         Some(("info", m)) => info(m),
         Some(("process", m)) => process(m),
-        Some(("batch", m)) => run_batch(m),
         Some(("import", m)) => import(m),
         Some(("mix", m)) => mix(m),
         #[cfg(feature = "dev")]
@@ -289,11 +277,11 @@ fn style_names() -> Vec<String> {
     crate::core::effects::VOICE_STYLES.iter().map(|n| n.to_lowercase().replace(' ', "-")).collect()
 }
 
-/// The trims (process and batch only) and the steps given on the command line, values checked.
+/// The trims (process only) and the steps given on the command line, values checked.
 fn plan(m: &ArgMatches, trims: bool) -> Result<Plan, Fail> {
     let (start, end) = if trims { (seconds(m, "trim-start")?, seconds(m, "trim-end")?) } else { (0.0, 0.0) };
     let mut steps = Vec::new();
-    for step in batch::all_steps() {
+    for step in steps::all_steps() {
         // --vocoder [MIX] (v0.2.59) is the Talk box style at that Amount.
         if step.key() == "voice-style" && m.value_source("vocoder") == Some(ValueSource::CommandLine) {
             let mix = m.get_one::<f32>("vocoder").copied().unwrap_or(100.0);
@@ -325,7 +313,7 @@ fn plan(m: &ArgMatches, trims: bool) -> Result<Plan, Fail> {
 
 /// Runs the plan on `p` and encodes to `out`.
 fn finish(p: Project, plan: Plan, out: PathBuf) -> Result<(), Fail> {
-    let out = run_task("Processing", move |ctl| batch::process(p, |_| Ok(out), &plan, ctl, 0))?;
+    let out = run_task("Processing", move |ctl| steps::process(p, |_| Ok(out), &plan, ctl, 0))?;
     println!("{}", out.display());
     Ok(())
 }
@@ -377,7 +365,7 @@ fn process(m: &ArgMatches) -> Result<(), Fail> {
                 })
             }
         };
-        batch::process_file(&input, out, &plan, ffmpeg.as_deref(), ctl)
+        steps::process_file(&input, out, &plan, ffmpeg.as_deref(), ctl)
     });
     match r {
         Ok(o) => {
@@ -389,76 +377,6 @@ fn process(m: &ArgMatches) -> Result<(), Fail> {
     }
 }
 
-/// `batch`: every file in turn, one output path per line on stdout, failures on stderr.
-fn run_batch(m: &ArgMatches) -> Result<(), Fail> {
-    let paths: Vec<PathBuf> = m.get_many::<PathBuf>("inputs").unwrap().cloned().collect();
-    if let Some(p) = paths.iter().find(|p| !p.exists()) {
-        return Err(Fail::Args(format!("{} does not exist", p.display())));
-    }
-    let out_dir = m.get_one::<PathBuf>("output").unwrap().clone();
-    if out_dir.is_file() {
-        return Err(Fail::Args(format!("{} is a file: -o takes a folder", out_dir.display())));
-    }
-    let format = match m.get_one::<String>("format").map(String::as_str) {
-        Some("same") | None => None,
-        Some(f) => encode::find(f).map(|e| e.key()),
-    };
-    let plan = plan(m, true)?;
-    let inputs = batch::list_inputs(&paths);
-    if inputs.is_empty() {
-        return Err(Fail::Args("no sound or video files found".into()));
-    }
-    let n = inputs.len();
-    let ffmpeg = find_ffmpeg();
-    let missing = ffmpeg.is_none();
-    let states = Arc::new(Mutex::new(vec![FileState::Waiting; n]));
-    let job = Batch { inputs: inputs.clone(), out_dir, format, plan, ffmpeg };
-    let st = states.clone();
-    let task = Task::spawn("Batch", move |ctl| job.run(&st, ctl));
-    let tty = std::io::stderr().is_terminal();
-    let mut told = vec![false; n];
-    let (mut done, mut failures) = (0, 0);
-    loop {
-        let end = task.try_result();
-        let now = states.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        for (i, s) in now.iter().enumerate() {
-            let name = inputs[i].file_name().map_or_else(|| inputs[i].display().to_string(), |f| f.to_string_lossy().into_owned());
-            // No ANSI codes: older consoles print them. Spaces wipe the progress line.
-            let clear = if tty { format!("\r{:79}\r", "") } else { String::new() };
-            match s {
-                _ if told[i] => continue,
-                FileState::Done(o) => {
-                    eprintln!("{clear}[{}/{n}] {name}: done", i + 1);
-                    println!("{}", o.display());
-                    done += 1;
-                }
-                FileState::Failed(e) => {
-                    let hint = if missing && decode::wants_ffmpeg(&inputs[i]) { FFMPEG_HINT } else { "" };
-                    let why = format!("{e}{hint}");
-                    eprintln!("{clear}[{}/{n}] {name}: error: {why}", i + 1);
-                    failures += 1;
-                }
-                FileState::Skipped => eprintln!("{clear}[{}/{n}] {name}: skipped", i + 1),
-                FileState::Running if tty => {
-                    eprint!("\r[{}/{n}] {name}... {:>3}%", i + 1, (task.progress() * 100.0) as u32);
-                    continue;
-                }
-                _ => continue,
-            }
-            told[i] = true;
-        }
-        if let Some(r) = end {
-            r?;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    eprintln!("{done} done, {failures} failed");
-    if failures > 0 {
-        return Err(Fail::Processing(format!("{failures} of {n} files failed")));
-    }
-    Ok(())
-}
 
 fn import(m: &ArgMatches) -> Result<(), Fail> {
     let what = m.get_one::<String>("source").unwrap().trim().to_string();

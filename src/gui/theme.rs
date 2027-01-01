@@ -43,6 +43,39 @@ pub fn track(color: Option<u8>) -> Color32 {
     TRACK[color.unwrap_or(0) as usize % TRACK_COLORS]
 }
 
+/// `c` moved a share `t` of the way to `to`.
+pub fn mix(c: Color32, to: Color32, t: f32) -> Color32 {
+    let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+    Color32::from_rgb(m(c.r(), to.r()), m(c.g(), to.g()), m(c.b(), to.b()))
+}
+
+/// The colours of a block of a track coloured `c`.
+#[derive(Clone, Copy)]
+pub struct BlockTones {
+    pub body: Color32,
+    pub band: Color32,
+    pub name: Color32,
+    /// The wave: the whole sound (dark where only the lows reach), without the lows, the highs alone (light).
+    pub wave: [Color32; 3],
+    pub note: Color32,
+}
+
+pub fn block_tones(c: Color32, selected: bool) -> BlockTones {
+    let white = Color32::WHITE;
+    if selected {
+        let wave = [mix(c, CANVAS, 0.3), mix(c, white, 0.3), mix(c, white, 0.9)];
+        BlockTones { body: mix(c, CANVAS, 0.7), band: mix(c, white, 0.15), name: dark(c), wave, note: mix(c, white, 0.5) }
+    } else {
+        let wave = [mix(c, CANVAS, 0.5), c, mix(c, white, 0.7)];
+        BlockTones { body: mix(c, CANVAS, 0.86), band: mix(c, CANVAS, 0.6), name: white, wave, note: c }
+    }
+}
+
+/// The edge of a selected block.
+pub fn block_edge(c: Color32) -> Color32 {
+    mix(c, Color32::WHITE, 0.35)
+}
+
 /// Dark shade of a colour, for text drawn on a fill of that colour.
 pub fn dark(c: Color32) -> Color32 {
     Color32::from_rgb(c.r() / 5, c.g() / 5, c.b() / 5)
@@ -68,8 +101,6 @@ pub const DANGER: Color32 = Color32::from_rgb(0xc2, 0x3a, 0x3c);
 pub const CLIP: Color32 = Color32::from_rgb(0xff, 0x4d, 0x4f);
 pub const WAVEFORM: Color32 = Color32::from_rgb(0xae, 0xb3, 0xbb);
 pub const BLOCK_BG: Color32 = Color32::from_rgb(0x1a, 0x1c, 0x20);
-pub const BLOCK_STRIP: Color32 = Color32::from_rgb(0x2c, 0x2f, 0x35);
-pub const BLOCK_LABEL: Color32 = Color32::from_rgb(0x9a, 0x9e, 0xa6);
 pub const RULER_TICK: Color32 = Color32::from_rgb(0x4a, 0x4e, 0x56);
 /// A selected row (its text stays white).
 pub const SELECTED: Color32 = Color32::from_rgb(0x41, 0x45, 0x4d);
@@ -102,17 +133,16 @@ pub const SIDE_FOLDED: f32 = 44.0;
 pub const ICON_BOX: f32 = 28.0;
 pub const QUIET_BUTTON_H: f32 = 26.0;
 pub const ICON_BUTTON: f32 = 36.0;
-pub const MENU_BAR_H: f32 = 30.0;
 pub const TOOLBAR_H: f32 = 44.0;
 pub const RULER_H: f32 = 24.0;
 pub const TRANSPORT_H: f32 = 56.0;
 pub const STATUS_BAR_H: f32 = 26.0;
-pub const BLOCK_STRIP_H: f32 = 14.0;
+pub const BLOCK_STRIP_H: f32 = 17.0;
 pub const BUTTON_PAD_X: f32 = 10.0;
-pub const QUIET_PAD_X: f32 = 8.0;
 pub const RADIUS: u8 = 4;
 pub const POPUP_RADIUS: u8 = 6;
 pub const CONTROL_RADIUS: u8 = 6;
+pub const BLOCK_RADIUS: u8 = 6;
 
 const SEMIBOLD: &str = "semibold";
 
@@ -121,20 +151,11 @@ pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
 }
 
-/// Toolbar button: no fill until hovered (mockup class `.q`). Egui has no per-button padding:
-/// set `ui.spacing_mut().button_padding.x = QUIET_PAD_X` in the toolbar.
+/// Toolbar button: no fill until hovered (mockup class `.q`).
 pub fn quiet(text: &str) -> Button<'_> {
     Button::new(RichText::new(text).color(TEXT_QUIET))
         .frame_when_inactive(false)
         .min_size(Vec2::new(0.0, QUIET_BUTTON_H))
-}
-
-/// Pass to `egui::MenuBar::style`: File/Edit/... look like quiet buttons.
-pub fn menu_bar_style(style: &mut egui::Style) {
-    style.spacing.button_padding = Vec2::new(QUIET_PAD_X, 0.0);
-    style.spacing.interact_size.y = QUIET_BUTTON_H;
-    style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-    style.visuals.widgets.inactive.fg_stroke.color = TEXT_QUIET;
 }
 
 /// The one main button of a screen (SAVE, OK, Import, Run): light, the same everywhere.
@@ -248,9 +269,27 @@ pub fn select_all(ctx: &egui::Context, id: Id, len: usize) {
     }
 }
 
-/// The boxed number of a setting (drag or type to change it), drawn like a text field.
-pub fn value(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, decimals: usize, unit: &str) -> egui::Response {
-    value_box(ui, v, range, step, decimals, "", unit)
+/// The one rule of every number in the app, on the control `resp`: the wheel over it changes `v` by one natural `step`, a middle click (or
+/// `reset`, one seen by a part of the control) puts `default` back. True when that gesture has ended (the caller closes its undo step).
+/// Knobs and rails have the same through `turned`.
+pub fn number_rule(ui: &Ui, resp: &egui::Response, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f32, default: f32, reset: bool) -> bool {
+    if !resp.enabled() {
+        return false;
+    }
+    let (notches, burst_over) = knob_wheel(ui, resp);
+    if notches != 0.0 {
+        *v = ((*v / step + notches).round() * step).clamp(*range.start(), *range.end());
+    }
+    let reset = reset || resp.middle_clicked();
+    if reset {
+        *v = default;
+    }
+    burst_over || reset
+}
+
+/// The boxed number of a setting (drag or type to change it; wheel and middle click as `number_rule`), drawn like a text field.
+pub fn value(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, default: f32, step: f64, decimals: usize, unit: &str) -> egui::Response {
+    value_box(ui, v, range, default, step, decimals, "", unit)
 }
 
 /// The box of an effect's setting: a list of names for the voice style, else a number (0.1 dB, whole %, tenths of the rest, or finer
@@ -277,14 +316,23 @@ pub fn param_value(ui: &mut Ui, p: &crate::core::effects::Param, v: &mut f32, pr
         _ if (*v * 10.0 - (*v * 10.0).round()).abs() > 0.01 => 2,
         _ => 1,
     };
-    value_box(ui, v, p.min..=p.max, ((p.max - p.min) / 300.0) as f64, decimals, prefix, &format!(" {}", p.unit)).on_hover_text(p.label).changed()
+    value_box(ui, v, p.min..=p.max, p.default, ((p.max - p.min) / 300.0) as f64, decimals, prefix, &format!(" {}", p.unit)).on_hover_text(p.label).changed()
 }
 
 /// `value` with a word before the number ("keep 0.2 s").
-pub fn value_box(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, decimals: usize, prefix: &str, unit: &str) -> egui::Response {
+#[allow(clippy::too_many_arguments)] // a number box is these eight things
+pub fn value_box(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, default: f32, speed: f64, decimals: usize, prefix: &str, unit: &str) -> egui::Response {
     ui.scope(|ui| {
         box_look(ui);
-        ui.add(egui::DragValue::new(v).range(range).speed(step).fixed_decimals(decimals).prefix(prefix).suffix(unit))
+        let before = *v;
+        let mut resp = ui.add(egui::DragValue::new(v).range(range.clone()).speed(speed).fixed_decimals(decimals).prefix(prefix).suffix(unit));
+        // One natural step: a whole unit, a tenth on a short range with decimals.
+        let step = if decimals == 0 || range.end() - range.start() > 20.0 { 1.0 } else { 0.1 };
+        number_rule(ui, &resp, v, range, step, default, false);
+        if *v != before {
+            resp.mark_changed();
+        }
+        resp
     })
     .inner
 }
@@ -376,7 +424,8 @@ pub fn knob_wheel(ui: &Ui, resp: &egui::Response) -> (f32, bool) {
     let id = resp.id.with("wheel");
     let now = ui.input(|i| i.time);
     let mut notches = 0.0;
-    if resp.hovered() {
+    // Over it, even where an arrow or a number lies on top of it.
+    if resp.contains_pointer() {
         notches = ui.input(|i| {
             i.events.iter().map(|e| match e {
                 egui::Event::MouseWheel { unit, delta, modifiers, .. } if !modifiers.ctrl => delta.y / match unit {
@@ -395,7 +444,7 @@ pub fn knob_wheel(ui: &Ui, resp: &egui::Response) -> (f32, bool) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(420));
         return (notches, false);
     }
-    let over = last.is_some_and(|t| !resp.hovered() || now - t > 0.4);
+    let over = last.is_some_and(|t| !resp.contains_pointer() || now - t > 0.4);
     if over {
         ui.data_mut(|d| d.remove_temp::<f64>(id));
     }

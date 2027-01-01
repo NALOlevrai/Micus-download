@@ -14,6 +14,7 @@ pub const ACTIONS: &[(&str, &[&str])] = &[
     ("new_song", &["Ctrl+N"]),
     ("open", &["Ctrl+O"]),
     ("save", &["Ctrl+S"]),
+    ("save_selection", &["Ctrl+Shift+S"]),
     ("play_pause", &["Space"]),
     ("escape", &["Esc"]),
     ("record", &["R"]),
@@ -72,16 +73,14 @@ pub struct Settings {
     pub click_sensitivity: f32,
     /// ffmpeg chosen with Browse… in Settings → Tools (searched first).
     pub ffmpeg_path: Option<PathBuf>,
-    /// The batch window's own choices (its step values are the GUI tools' ones above).
-    pub batch: BatchSettings,
     /// The songs panel is folded to its thin strip.
     pub songs_folded: bool,
-    /// Where the divider of the left panel sits: the share of its height taken by the songs part (0.1..0.9).
-    pub songs_split: f32,
     /// Folder name of the song that was open (it opens again at launch).
     pub last_song: Option<String>,
     /// The sound panel (instrument tracks) is folded to its thin strip.
     pub sound_panel_folded: bool,
+    /// The sound panel's "More" knobs are unfolded.
+    pub more_open: bool,
     /// The bottom strip (the instrument input's view) is open.
     pub strip_open: bool,
     /// The input the bottom strip plays with (its name); one choice for every instrument track.
@@ -126,25 +125,6 @@ pub struct Settings {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
-pub struct BatchSettings {
-    /// Keys of the ticked steps (`trim-start`, `trim-end`, effect keys, `repair-clicks`, `cut-silences`).
-    pub steps: Vec<String>,
-    pub trim_start: f32,
-    pub trim_end: f32,
-    /// Output folder; `None` = the Music folder.
-    pub folder: Option<PathBuf>,
-    /// Encoder key; `None` = same as input.
-    pub format: Option<String>,
-}
-
-impl Default for BatchSettings {
-    fn default() -> Self {
-        BatchSettings { steps: Vec::new(), trim_start: 1.0, trim_end: 1.0, folder: None, format: None }
-    }
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(default)]
 pub struct SilenceSettings {
     pub threshold_db: f32,
     pub min_secs: f32,
@@ -174,11 +154,10 @@ impl Default for Settings {
             silence: SilenceSettings::default(),
             click_sensitivity: 60.0,
             ffmpeg_path: None,
-            batch: BatchSettings::default(),
             songs_folded: false,
-            songs_split: 0.4,
             last_song: None,
             sound_panel_folded: false,
+            more_open: false,
             strip_open: true,
             instrument_input: None,
             tune: 50,
@@ -284,7 +263,7 @@ impl Settings {
         if !(8_000..=384_000).contains(&s.record_rate) {
             s.record_rate = d.record_rate;
         }
-        for (v, default, lo, hi) in [(&mut s.songs_split, d.songs_split, 0.1, 0.9), (&mut s.click_sensitivity, d.click_sensitivity, 0.0, 100.0), (&mut s.voice_gate, d.voice_gate, 0.0, 1.0), (&mut s.tempo, d.tempo, TEMPOS.0, TEMPOS.1)] {
+        for (v, default, lo, hi) in [(&mut s.click_sensitivity, d.click_sensitivity, 0.0, 100.0), (&mut s.voice_gate, d.voice_gate, 0.0, 1.0), (&mut s.tempo, d.tempo, TEMPOS.0, TEMPOS.1)] {
             *v = if v.is_finite() { v.clamp(lo, hi) } else { default };
         }
         // New actions get their defaults, except a key the user already gave to another action; extra keys beyond two are dropped.
@@ -490,11 +469,11 @@ hear = 2
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let path = d.join("settings.toml");
-        let text = "tune = 300\nfreesound_key = \"abc\"\nlast_song = \"One\"\nrecord_rate = 0\nsongs_split = nan\n";
+        let text = "tune = 300\nfreesound_key = \"abc\"\nlast_song = \"One\"\nrecord_rate = 0\n";
         std::fs::write(&path, text).unwrap();
         let s = Settings::load_from(&path);
         assert_eq!((s.freesound_key.as_str(), s.last_song.as_deref(), s.tune), ("abc", Some("One"), 50));
-        assert_eq!((s.record_rate, s.songs_split), (48_000, 0.4));
+        assert_eq!(s.record_rate, 48_000);
         assert_eq!(std::fs::read_to_string(d.join("settings-broken.toml")).unwrap(), text);
         let _ = std::fs::remove_dir_all(&d);
     }

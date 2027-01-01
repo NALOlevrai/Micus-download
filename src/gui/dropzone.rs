@@ -2,7 +2,7 @@
 //! a browser is text, so on Windows we register our own target. Files reach egui as winit sent them
 //! (`hovered_files`, `dropped_files`, see `feed`); a dropped link waits for `take_link`.
 
-use eframe::egui::{DroppedFile, HoveredFile, RawInput};
+use eframe::egui::{DroppedFile, Event, HoveredFile, PointerButton, Pos2, RawInput};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -12,9 +12,11 @@ struct State {
     hovered: Vec<PathBuf>,
     files: Vec<PathBuf>,
     link: Option<String>,
+    /// A drag out of the window ended: its button release went to Windows, egui has to be told.
+    released: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { hovered: Vec::new(), files: Vec::new(), link: None });
+static STATE: Mutex<State> = Mutex::new(State { hovered: Vec::new(), files: Vec::new(), link: None, released: false });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -22,7 +24,7 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 
 /// A file dropped from Explorer, as egui-winit hands it over.
 #[derive(Debug)]
-pub struct Dropped(pub PathBuf);
+pub(super) struct Dropped(pub PathBuf);
 
 impl DroppedFile for Dropped {
     fn path(&self) -> &Path {
@@ -37,8 +39,17 @@ impl DroppedFile for Dropped {
 /// Call from `raw_input_hook`: adds the files held over the window and the ones just dropped.
 pub fn feed(raw: &mut RawInput) {
     let mut s = state();
+    if std::mem::take(&mut s.released) {
+        raw.events.push(Event::PointerButton { pos: Pos2::ZERO, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        raw.events.push(Event::PointerGone);
+    }
     raw.hovered_files.extend(s.hovered.iter().map(|p| HoveredFile { path: Some(p.clone()), ..Default::default() }));
     raw.dropped_files.extend(s.files.drain(..).map(|p| Arc::new(Dropped(p)) as _));
+}
+
+/// The next frame sees the left button let go.
+pub fn release() {
+    state().released = true;
 }
 
 /// The web link dropped since the last call.

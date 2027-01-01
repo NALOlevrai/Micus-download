@@ -509,6 +509,20 @@ impl Input for Gamepad {
         Ok(())
     }
 
+    fn octave_now(&mut self) -> (i32, (bool, bool)) {
+        let octave = self.tuning().1;
+        let can = |by: i32| (octave - MID_OCTAVE + by).abs() <= OCTAVES;
+        (octave, (can(-1), can(1)))
+    }
+
+    fn step_octave(&mut self, by: i32) {
+        // Only when chosen here: the pad's own thread may have moved it since it was read.
+        let mut d = lock(&self.desk);
+        let (scale, key, octave) = d.player.tuning();
+        let events = d.player.set(scale, key, (octave + by).clamp(-OCTAVES, OCTAVES));
+        d.deliver(events);
+    }
+
     fn set_scale(&mut self, scale: u8, key: u8, octave: i32) {
         // Only what the app changes: the pad may have moved its key since it was last told.
         if self.kept != Some((scale, key, octave)) {
@@ -611,17 +625,7 @@ impl Input for Gamepad {
     }
 
     fn view(&mut self, ui: &mut Ui, rect: Rect) -> Vec<NoteEvent> {
-        let (centre, col) = super::columns(ui, rect);
-        let octave = self.tuning().1;
-        let can = |by: i32| (octave - MID_OCTAVE + by).abs() <= OCTAVES;
-        let by = super::octave_group(ui, col, octave, (can(-1), can(1)));
-        // Only when chosen here: the pad's own thread may have moved it since it was read.
-        if by != 0 {
-            let mut d = lock(&self.desk);
-            let (scale, key, octave) = d.player.tuning();
-            let events = d.player.set(scale, key, octave + by);
-            d.deliver(events);
-        }
+        let centre = super::columns(ui, rect).0;
 
         let look = lock(&self.desk).look();
         let mouse = draw(ui, centre, &look, self.recording, &mut self.glow);
@@ -852,11 +856,8 @@ fn draw(ui: &Ui, area: Rect, look: &Look, recording: bool, glow: &mut Glow) -> P
                 [wave[0], wave[36]].iter().for_each(|at| _ = p.circle_filled(*at, 1.25 * k, ink));
                 p.add(Shape::line(wave, Stroke::new(2.5 * k, ink)));
             }
-            pad::B => {
-                // An answer: it turns around and comes back.
-                line(o, &[(-2.0, -7.0), (-7.0, -2.0), (-2.0, 3.0)], ink);
-                curve(o, [(-7.0, -2.0), (3.0, -2.0), (7.0, 0.0), (7.0, 6.5)], ink);
-            }
+            // B is free.
+            pad::B => {}
             pad::X => {
                 // The dot the cascade is at stands out.
                 let now = look.run.map(|i| (i as usize * 3 + 2) / 5);

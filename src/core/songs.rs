@@ -8,6 +8,7 @@ use super::{
     sys, Result,
 };
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -101,7 +102,10 @@ pub fn rename(from: &Path, to: &str) -> Result<PathBuf> {
 pub struct Song {
     pub name: String,
     pub dir: PathBuf,
-    pub created: SystemTime,
+    /// The last time its index was written (a blank song: when its folder was made).
+    pub worked: SystemTime,
+    /// The mini picture, read when the row first shows and the meta file has none.
+    pub lanes: Option<Vec<session::Lane>>,
     /// `None`: nothing saved yet (a blank song) or an index that cannot be read.
     pub meta: Option<Meta>,
     /// How many of its original files are gone.
@@ -110,8 +114,25 @@ pub struct Song {
     pub exports: Vec<PathBuf>,
 }
 
-/// Every song in `root`, newest first. `current` (the open song) is listed even when still empty.
-pub fn list(root: &Path, current: Option<&Path>) -> Vec<Song> {
+/// "Today", "Yesterday", else the date.
+pub fn day_label(t: SystemTime) -> String {
+    let day = |t: SystemTime| {
+        let d = sys::local_time(t);
+        (d.year, d.month, d.day)
+    };
+    let now = SystemTime::now();
+    if day(t) == day(now) {
+        "Today".into()
+    } else if now.checked_sub(std::time::Duration::from_secs(86_400)).is_some_and(|y| day(t) == day(y)) {
+        "Yesterday".into()
+    } else {
+        date_label(t)
+    }
+}
+
+/// Every song in `root`, the last worked on first. `current` (the open song) is listed even when still empty. A song of `known`
+/// (the last listing) whose index did not change is not read again. Reading is all it does.
+pub fn list(root: &Path, current: Option<&Path>, known: &HashMap<&Path, &Song>) -> Vec<Song> {
     let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
     let mut songs: Vec<Song> = entries
         .flatten()
@@ -123,18 +144,33 @@ pub fn list(root: &Path, current: Option<&Path>) -> Vec<Song> {
                 return None;
             }
             let dir = e.path();
-            if !dir.join(session::INDEX).is_file() && Some(dir.as_path()) != current {
+            let index = std::fs::metadata(dir.join(session::INDEX)).ok().filter(|m| m.is_file());
+            if index.is_none() && Some(dir.as_path()) != current {
                 return None;
             }
             let md = e.metadata().ok()?;
-            let meta = session::meta(&dir);
+            let worked = index.and_then(|m| m.modified().ok()).or_else(|| md.created().or_else(|_| md.modified()).ok()).unwrap_or(SystemTime::UNIX_EPOCH);
+            let old = known.get(dir.as_path()).filter(|o| o.worked == worked && o.meta.is_some());
+            let (meta, lanes) = match old {
+                Some(o) => (o.meta.clone(), o.lanes.clone()),
+                None => {
+                    let meta = session::meta(&dir);
+                    let lanes = meta.as_ref().and_then(|m| m.lanes.clone());
+                    (meta, lanes)
+                }
+            };
             let missing = meta.as_ref().map_or(0, Meta::missing);
             let exports = meta.as_ref().map(|m| m.exports.iter().filter(|p| p.is_file()).cloned().collect()).unwrap_or_default();
-            Some(Song { name, meta, missing, exports, created: md.created().or_else(|_| md.modified()).unwrap_or(SystemTime::UNIX_EPOCH), dir })
+            Some(Song { name, meta, lanes, missing, exports, worked, dir })
         })
         .collect();
-    songs.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| a.name.cmp(&b.name)));
+    sort(&mut songs);
     songs
+}
+
+/// The last worked on first.
+pub fn sort(songs: &mut [Song]) {
+    songs.sort_by(|a, b| b.worked.cmp(&a.worked).then_with(|| a.name.cmp(&b.name)));
 }
 
 /// Moves the old single session (`old`, if it holds anything) into `root` as a song named "Previous session".
@@ -233,13 +269,13 @@ mod tests {
         create(&r, ".x.part").unwrap();
         create(&r, "session-broken-123").unwrap();
         let names = |cur: Option<&Path>| {
-            let mut v: Vec<String> = list(&r, cur).into_iter().map(|s| s.name).collect();
+            let mut v: Vec<String> = list(&r, cur, &HashMap::new()).into_iter().map(|s| s.name).collect();
             v.sort();
             v
         };
         assert_eq!(names(None), ["A"]);
         assert_eq!(names(Some(&open)), ["A", "Open"]);
-        assert!(list(&r, None)[0].meta.is_none(), "an unreadable index lists without a length");
+        assert!(list(&r, None, &HashMap::new())[0].meta.is_none(), "an unreadable index lists without a length");
     }
 
     #[test]

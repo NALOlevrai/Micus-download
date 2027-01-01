@@ -3,7 +3,7 @@
 //! no sung audio), a Voice take (the real voice, Denoise on), Tune on a selected take with one undo step, a mic that fails
 //! giving way to the keyboard, and the time from a sung onset to the note reaching the live output.
 
-use super::{song::tempo_box, test_dir, tone_file, Setup, T};
+use super::{test_dir, tone_file, Setup, T};
 use crate::core::instrument::{
     pitch::tests::{voice, RATE},
     NoteEvent,
@@ -145,10 +145,10 @@ fn drive_voice_takes() {
     let name = crate::gui::sound_panel::ctl(&t.a().ctx, "name").expect("the sound's name").center();
     t.check(panel.contains(name), "the sound's name is on screen");
     t.click(name.x, name.y);
-    t.check(t.a().instr.list.is_some() && t.a().ctx.egui_wants_keyboard_input(), "the list of sounds is open and its search box has the keyboard");
+    t.check(t.a().instr.list.is_some() && !t.a().ctx.egui_wants_keyboard_input(), "the list of sounds is open and nothing in it takes the keys");
     sing(&mut t, 400);
     let sent = t.a().live.sent.clone();
-    t.check(t.a().instr.on == Some(1) && t.a().instr.inputs[1].level().is_some(), "the search box has the keys and the mic still listens");
+    t.check(t.a().instr.on == Some(1) && t.a().instr.inputs[1].level().is_some(), "the mic still listens with the list open");
     t.check(!sent.iter().any(|e| matches!(e, NoteEvent::NoteOff { .. })), format!("and the steady note was not ended by the focus ({sent:?})"));
     t.tap(Key::Escape, Modifiers::NONE);
     // Another track (audio, but any track has a sound): the mic goes on listening.
@@ -417,13 +417,13 @@ fn drive_voice_view() {
 /// Notes has Octave, Scale, Key and Tempo where the three other inputs have them, and the voice sings on the scale.
 #[test]
 fn notes_has_the_column_of_the_other_inputs_and_its_scale_acts() {
-    use eframe::egui::{accesskit::Role, Rect};
+    use eframe::egui::accesskit::Role;
     use egui_kittest::kittest::Queryable;
     let mut t = song("voice-scale");
     to_notes(&mut t);
     t.app().instr.inputs[1].fake_source(melody());
-    // Scale, Key, Tempo.
-    let boxes = |t: &T| t.h.get_all_by_role(Role::ComboBox).map(|n| n.rect()).chain(tempo_box(t)).collect::<Vec<Rect>>();
+    // The scales, the keys, the Octave.
+    let boxes = |t: &T| ["Scale: All", "Scale: Blues", "Key: C", "Key: B", "Octave"].map(|l| t.h.get_by_label(l).rect()).to_vec();
     let of = |t: &mut T, i: usize| {
         let r = t.a().instr.buttons[i];
         t.click(r.center().x, r.center().y);
@@ -434,8 +434,9 @@ fn notes_has_the_column_of_the_other_inputs_and_its_scale_acts() {
     for size in [eframe::egui::vec2(760.0, 440.0), size] {
         t.h.set_size(size);
         t.frames(3);
-        let all: Vec<_> = (0..4).map(|i| of(&mut t, i)).collect();
-        t.check(all[0].len() == 3 && all.iter().all(|b| *b == all[0]) && all[0].iter().all(|r| r.height() == 34.0) && all[0].windows(2).all(|r| r[1].top() - r[0].bottom() == 6.0 && r[1].x_range() == r[0].x_range()), format!("{size}: the same boxes: {all:?}"));
+        // The mouse lists two scales only, the gamepad has a Tempo beside the Octave.
+        let all: Vec<_> = [0, 1].into_iter().map(|i| of(&mut t, i)).collect();
+        t.check(all[0] == all[1], format!("{size}: the same boxes: {all:?}"));
     }
     of(&mut t, 1);
     t.h.set_size(eframe::egui::vec2(760.0, 440.0));
@@ -450,10 +451,7 @@ fn notes_has_the_column_of_the_other_inputs_and_its_scale_acts() {
     }
     t.h.set_size(size);
     t.frames(3);
-    for (i, name) in [(0, "Pentatonic"), (1, "F")] {
-        let c = boxes(&t)[i].center();
-        t.click(c.x, c.y);
-        t.frames(3);
+    for name in ["Scale: Pentatonic", "Key: F"] {
         t.h.get_by_label(name).click();
         t.frames(3);
     }

@@ -1,4 +1,4 @@
-//! Block effects through the GUI: the Effects menu puts an effect on every selected block (one undo step, the waveform follows),
+//! Block effects through the GUI: an effect command puts an effect on every selected block (one undo step, the waveform follows),
 //! a tail stops at the next block, and Ctrl+Z gives everything back.
 
 use super::{drive::fingerprint, test_dir, tone_file, Setup, T};

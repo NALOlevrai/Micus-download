@@ -201,13 +201,17 @@ pub fn keep(p: &Project) {
         let (to, from) = mpsc::channel::<Batch>();
         let work = move || {
             lower_priority();
-            while let Ok(mut last) = from.recv() {
-                while let Ok(newer) = from.recv_timeout(QUIET) {
-                    last = newer;
+            while let Ok(first) = from.recv() {
+                // The latest for each folder: tests that run together each have their own, and none drops another's.
+                let mut last = std::collections::HashMap::from([first]);
+                while let Ok((dir, made)) = from.recv_timeout(QUIET) {
+                    last.insert(dir, made);
                 }
-                #[cfg(test)]
-                TEST_DIR.with(|d| *d.borrow_mut() = Some(last.0.clone()));
-                write_all(&last.1);
+                for (_dir, made) in last {
+                    #[cfg(test)]
+                    TEST_DIR.with(|d| *d.borrow_mut() = Some(_dir));
+                    write_all(&made);
+                }
             }
         };
         if let Err(e) = std::thread::Builder::new().name("takes".into()).spawn(work) {

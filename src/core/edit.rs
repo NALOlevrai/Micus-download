@@ -33,6 +33,21 @@ impl Clip {
     }
 }
 
+/// `clips` one after the other as one: what lands as a whole (several files dropped together stay on one track). The best rate
+/// and channels of them all; `None` with no clip.
+pub fn chain(clips: Vec<Clip>, ctl: &TaskCtl) -> Result<Option<Clip>> {
+    let (Some(rate), Some(channels)) = (clips.iter().map(|c| c.rate).max(), clips.iter().map(|c| c.channels).max()) else { return Ok(None) };
+    let mut all = Clip { rate, channels, blocks: Vec::new(), len: 0, tempo: clips[0].tempo };
+    let mut done = Converted::default();
+    for c in clips {
+        let mut blocks = convert_blocks(&c.blocks, c.rate, rate, channels, &mut done, ctl)?;
+        blocks.iter_mut().for_each(|b| b.offset += all.len);
+        all.len += scale(c.len, c.rate, rate);
+        all.blocks.append(&mut blocks);
+    }
+    Ok(Some(all))
+}
+
 /// How the timeline moved, in order. Used to map positions (playhead) across an edit.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Change {
@@ -214,7 +229,7 @@ pub fn copy_spans(p: &Project, spans: &[(usize, Range<u64>)]) -> Clips {
     out
 }
 
-/// Keeps only `r`, moved to the start: a file made shorter (command line, batch).
+/// Keeps only `r`, moved to the start: a file made shorter (command line).
 pub fn trim(p: &Project, t: usize, r: Range<u64>) -> Edit {
     let (r, len) = (clamp(p, t, r), p.tracks[t].len());
     let mut project = p.clone();

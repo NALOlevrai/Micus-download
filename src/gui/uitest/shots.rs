@@ -11,16 +11,16 @@ use crate::core::{
     Error,
 };
 use crate::gui::{
-    batch_win, bubble, find, link_win::LinkWin, settings_win::{SettingsWin, Tab}, theme::BLOCK_STRIP_H, tracks, wave::{self, View}, App, Dialog, Doc, TaskKind, Then,
+    bubble, find, link_win::LinkWin, settings_win::{SettingsWin, Tab}, theme::BLOCK_STRIP_H, tracks, wave::{self, View}, App, Dialog, Doc, TaskKind, Then,
 };
 use eframe::egui::{self, pos2};
+use egui_kittest::kittest::Queryable;
 use std::{
-    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-pub const STATES: &[&str] = &["songs", "blank", "empty-song", "strip-closed", "missing", "folded", "rename", "songs-menu", "instr-piano", "instr-piano-scale", "instr-pad", "instr-pad-none", "instr-pad-playing", "instr-pad-arp", "instr-pad-held", "instr-pad-locked", "instr-pad-soft", "instr-pad-swing", "instr-pad-presets", "instr-mouse", "instr-mouse-strum", "instr-mouse-melody", "instr-mouse-both", "instr-mouse-pin", "instr-take", "instr-recording", "instr-voice", "instr-voice-take", "instr-voice-live", "instr-presets", "instr-list", "instr-instruments", "instr-raw", "instr-guitar", "instr-save", "instr-folded", "sample-panel", "zoomed-out", "editor", "multitrack", "timeline-notes", "bubble-notes", "bubble-sound", "block-fx", "block-volume", "block-fades", "zone", "bubble", "bubble-rename", "panel-voice", "panel-voice-robot", "panel-voice-list", "panel-voice-keyboard", "panel-audio-mouse", "panel-track-fx", "panel-block-fx", "panel-notes-fx", "panel-notes-fx-open", "multitrack-menu", "multitrack-drag", "multitrack-drag-new", "multitrack-tall", "multitrack-mono", "split", "export-menu", "save-replace", "task", "drop-preview", "error", "settings-shortcuts", "settings-audio", "settings-keys", "sounds-nokey", "sounds", "silences", "clicks", "effect-dialog", "link-reading", "link-ready", "link-picked", "link-downloading", "link-error", "tools-prompt", "settings-tools", "batch-setup", "batch-running", "batch-summary", "about"];
+pub const STATES: &[&str] = &["songs", "search", "blank", "empty-song", "strip-closed", "missing", "folded", "rename", "songs-menu", "instr-piano", "instr-piano-scale", "instr-pad", "instr-pad-none", "instr-pad-playing", "instr-pad-arp", "instr-pad-held", "instr-pad-locked", "instr-pad-soft", "instr-pad-swing", "instr-pad-presets", "instr-mouse", "instr-mouse-strum", "instr-mouse-melody", "instr-mouse-both", "instr-mouse-pin", "instr-take", "instr-recording", "instr-voice", "instr-voice-take", "instr-voice-live", "instr-presets", "instr-list", "instr-instruments", "instr-raw", "instr-guitar", "instr-save", "instr-folded", "sample-panel", "zoomed-out", "editor", "multitrack", "timeline-notes", "bubble-notes", "bubble-sound", "block-fx", "block-volume", "block-fades", "zone", "bubble", "bubble-rename", "panel-voice", "panel-voice-robot", "panel-voice-list", "panel-voice-keyboard", "panel-audio-mouse", "panel-track-fx", "panel-block-fx", "panel-notes-fx", "panel-notes-fx-open", "multitrack-menu", "multitrack-drag", "multitrack-drag-new", "multitrack-tall", "multitrack-mono", "split", "export-menu", "save-replace", "task", "drop-preview", "error", "settings-shortcuts", "settings-audio", "settings-keys", "sounds-nokey", "sounds", "silences", "clicks", "effect-dialog", "link-reading", "link-ready", "link-picked", "link-downloading", "link-error", "tools-prompt", "settings-tools", "about", "music", "menu-timeline", "menu-ruler", "menu-gear", "menu-cleanup"];
 
 /// Selects the block of the selected track that holds `frame` (the Voice block the mockups show selected).
 fn select_block_at(d: &mut Doc, frame: u64) {
@@ -35,7 +35,7 @@ impl App {
         self.instr.panel_asked = state.starts_with("panel-") || ["instr-list", "instr-presets", "instr-instruments", "instr-raw", "instr-save", "instr-pad-swing", "instr-pad-presets"].contains(&state.as_str());
         match state.as_str() {
             "songs" | "blank" | "missing" | "folded" | "rename" | "songs-menu" => self.setup_songs(&state),
-            // The Library: no key yet, then a search's results (the first one listened to, from 40 %).
+            // The online sounds: no key yet, then a search's results (the first one listened to, from 40 %).
             "sounds-nokey" => {
                 self.setup_songs("songs-closed");
                 self.show_songs();
@@ -43,11 +43,15 @@ impl App {
             "sounds" => {
                 self.setup_songs("songs-closed");
                 self.settings.freesound_key = "key".into();
-                self.sfx.set_results(fixtures::sound_hits());
+                self.set_results(fixtures::sound_hits());
                 self.show_songs();
             }
             // A new song: 0 tracks, only "+ Track", the strip open under it.
             "empty-song" => self.setup_songs("blank"),
+            "search" => {
+                self.setup_songs("songs");
+                self.search.text = "re".into();
+            }
             // The strip shut like a shutter, a track selected.
             "strip-closed" => {
                 self.setup_songs("instr-piano");
@@ -144,28 +148,8 @@ impl App {
                 let rows = vec![(Tool::Ffmpeg, Some(dir.join("ffmpeg.exe")), Some("7.1".into())), (Tool::YtDlp, Some(dir.join("yt-dlp.exe")), Some("2026.11.21".into()))];
                 self.settings_win = Some(SettingsWin::new(Tab::Tools, &self.settings).with_tool_rows(rows));
             }
-            "batch-setup" | "batch-running" | "batch-summary" => {
-                use crate::core::batch::FileState::*;
-                let names = ["interview_ep12.wav", "interview_ep13.wav", "corrupt_take.mp3", "interview_ep14.wav", "interview_ep15.wav", "interview_ep16.m4a"];
-                let paths: Vec<PathBuf> = names.iter().map(|n| crate::core::sys::music_dir().join(n)).collect();
-                let lengths = vec![Some(2294.0), Some(2462.0), None, Some(2207.0), Some(2360.0), Some(2648.0)];
-                let done = |n: &str| Done(PathBuf::from(n));
-                let bad = || Failed("corrupt_take.mp3 is damaged or in an unsupported format".into());
-                let states = match &state[6..] {
-                    "running" => Some(vec![done("a"), done("b"), bad(), Running, Waiting, Waiting]),
-                    "summary" => Some(vec![done("a"), done("b"), bad(), done("c"), done("d"), done("e")]),
-                    _ => None,
-                };
-                let b = &mut self.settings.batch;
-                b.steps = ["mono", "denoise", "cut-silences", "normalize"].map(String::from).to_vec();
-                b.trim_start = 1.5;
-                b.trim_end = 3.0;
-                b.folder = Some(crate::core::sys::music_dir().join("Podcast").join("clean"));
-                b.format = Some("mp3".into());
-                self.batch = Some(batch_win::BatchWin::shot(&paths, lengths, states, 0.46, &self.settings));
-            }
-            "multitrack" | "timeline-notes" | "bubble-notes" | "bubble-sound" | "block-fx" | "block-volume" | "block-fades" | "zone" | "bubble" | "bubble-rename" | "panel-voice" | "panel-voice-robot" | "panel-voice-list" | "panel-voice-keyboard" | "panel-audio-mouse" | "panel-track-fx" | "panel-block-fx" | "panel-notes-fx" | "panel-notes-fx-open" | "multitrack-menu" | "multitrack-drag" | "multitrack-drag-new" | "multitrack-tall" | "multitrack-mono" | "split" | "zoomed-out" => {
-                let mut p = fixtures::multitrack_project();
+            "music" | "menu-timeline" | "menu-ruler" | "menu-gear" | "menu-cleanup" | "multitrack" | "timeline-notes" | "bubble-notes" | "bubble-sound" | "block-fx" | "block-volume" | "block-fades" | "zone" | "bubble" | "bubble-rename" | "panel-voice" | "panel-voice-robot" | "panel-voice-list" | "panel-voice-keyboard" | "panel-audio-mouse" | "panel-track-fx" | "panel-block-fx" | "panel-notes-fx" | "panel-notes-fx-open" | "multitrack-menu" | "multitrack-drag" | "multitrack-drag-new" | "multitrack-tall" | "multitrack-mono" | "split" | "zoomed-out" => {
+                let mut p = if state == "music" { fixtures::music_project() } else { fixtures::multitrack_project() };
                 if state.ends_with("-notes") || state == "bubble-sound" {
                     // A track of notes, its second block made sound.
                     let (sound, sec) = (p.tracks[1].instrument.sound, p.sample_rate as u64);
@@ -268,6 +252,12 @@ impl App {
                     let ids: Vec<u64> = d.ed.project().tracks.iter().map(|t| t.id).collect();
                     d.wave.heights.extend(ids[..3].iter().map(|&id| (id, 150.0)));
                 }
+                if state == "music" {
+                    // The whole phrase across the lanes.
+                    d.wave.view = View { start: 0.0, fpp: rate * 16.5 / 740.0 };
+                    d.wave.playhead = (5.3 * rate) as u64;
+                    d.wave.sel.clear();
+                }
                 if state == "zone" {
                     // A loop zone over every lane, from 36 s to 60 s.
                     d.wave.sel.clear();
@@ -306,7 +296,7 @@ impl App {
                     "save-replace" => {
                         // SAVE was clicked onto an existing file (it is never written here).
                         d.export.name = "interview_edit".into();
-                        d.export.armed = Some(d.export.target());
+                        d.export.armed = Some((d.export.target(), false));
                     }
                     "task" => {
                         // Dev only: a real task that holds still so the strip can be captured.
@@ -494,7 +484,7 @@ fn input(t: &mut T, state: &str, frame: u32) {
         }
         "songs-menu" => {
             // A right-click on a song row opens its menu.
-            let pos = pos2(120.0, 228.0);
+            let pos = pos2(120.0, 197.0);
             if frame == 10 || frame == 11 {
                 ev(t, egui::Event::PointerMoved(pos));
                 ev(t, egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: frame == 10, modifiers: Default::default() });
@@ -509,11 +499,31 @@ fn input(t: &mut T, state: &str, frame: u32) {
         }
         "multitrack-menu" => {
             // A right-click on the Voice header opens its menu, as in the mockup.
-            let pos = pos2(133.0, 268.0);
+            let pos = pos2(133.0, 237.0);
             if frame == 10 || frame == 11 {
                 ev(t, egui::Event::PointerMoved(pos));
                 ev(t, egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: frame == 10, modifiers: Default::default() });
             }
+        }
+        "menu-timeline" | "menu-ruler" | "menu-gear" | "menu-cleanup" if matches!(frame, 10 | 11 | 16 | 17) => {
+            let first = frame < 12;
+            let d = t.doc();
+            let (area, lane) = (d.wave.area, d.wave.lane_top(d.ed.project(), 1));
+            let x = area.left() + tracks::HEADER_W + 200.0;
+            // The clean-up rows open with a second click, on the block's menu.
+            let (pos, button) = match (state, first) {
+                ("menu-timeline", true) => (pos2(x, area.bottom() - 10.0), egui::PointerButton::Secondary),
+                ("menu-ruler", true) => (pos2(x, d.wave.lane_top(d.ed.project(), 0) - 10.0), egui::PointerButton::Secondary),
+                ("menu-gear", true) => (t.h.get_by_label("Settings and help").rect().center(), egui::PointerButton::Primary),
+                ("menu-cleanup", true) => (pos2(x, lane + 40.0), egui::PointerButton::Secondary),
+                ("menu-cleanup", false) => match bubble::ctl(&t.a().ctx, "act:cleanup") {
+                    Some(r) => (r.center(), egui::PointerButton::Primary),
+                    None => return,
+                },
+                _ => return,
+            };
+            ev(t, egui::Event::PointerMoved(pos));
+            ev(t, egui::Event::PointerButton { pos, button, pressed: frame.is_multiple_of(2), modifiers: Default::default() });
         }
         "panel-voice-list" if frame == 10 || frame == 11 => {
             if let Some(pos) = crate::gui::sound_panel::ctl(&t.a().ctx, "voice-style").map(|r| r.center()) {
@@ -534,11 +544,12 @@ fn ready(t: &mut T, state: &str, frame: u32) -> bool {
             let loaded = !rows.is_empty() && rows.iter().all(|r| t.a().sfx.settled(r.0));
             if loaded && t.a().sfx.is_playing().is_none() {
                 let id = rows[1.min(rows.len() - 1)].0;
-                t.app().sfx_play(id, Some(0.4));
+                t.app().sfx_play(crate::gui::sfx::Heard::Sound(id), Some(0.4));
             }
             loaded && t.a().sfx.is_playing().is_some()
         }
         "multitrack-menu" | "multitrack-drag" | "multitrack-drag-new" => frame > 14,
+        s if s.starts_with("menu-") => frame > 22,
         "missing" => frame > 14,
         "rename" | "songs-menu" => frame > 16,
         "sample-panel" | "zoomed-out" | "instr-piano" | "instr-piano-scale" | "instr-take" | "instr-recording" | "instr-presets" | "instr-list" | "instr-instruments" | "instr-raw" | "instr-guitar" | "strip-closed" | "empty-song" => frame > 18,
@@ -560,7 +571,7 @@ fn ready(t: &mut T, state: &str, frame: u32) -> bool {
 
 /// Renders one state to `out`.
 fn shoot(state: &str, out: &std::path::Path) -> Result<(), String> {
-    let mut t = T::new(Setup { name: "shots", wgpu: true, panel: matches!(state, "songs" | "blank" | "missing" | "rename" | "songs-menu" | "sounds" | "sounds-nokey") || state.starts_with("instr-"), strip: state.starts_with("instr-") || state == "empty-song", ..Default::default() });
+    let mut t = T::new(Setup { name: "shots", wgpu: true, panel: matches!(state, "menu-gear" | "search" | "empty-song" | "songs" | "blank" | "missing" | "rename" | "songs-menu" | "sounds" | "sounds-nokey") || state.starts_with("instr-"), strip: state.starts_with("instr-") || state == "empty-song", ..Default::default() });
     t.app().setup_shot(state.to_string());
     // What is open about a track goes when the song changes: it opens once the song is there.
     let open = (t.app().instr.list.take(), t.app().instr.save.take());

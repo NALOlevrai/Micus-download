@@ -6,14 +6,15 @@
 //! Two modes (the Voice | Notes switch): Notes plays the hum with the track's instrument; Voice plays no note, the raw voice goes
 //! straight to the output (`Monitor`) and R records it as audio.
 
-use super::{columns, control_rect, octave_group, row_label, segmented, split, Ended, Env, Feel, Hears, Input};
+use super::{columns, control_rect, row_label, segmented, split, Ended, Env, Feel, Hears, Input};
 use crate::{
     core::{
         instrument::{
-            pitch::{Detector, CLARITY, GATE_MAX, GATE_MIN, GATE_ON, LEVEL_MAX, LEVEL_MIN},
+            pitch::{Detector, CLARITY, GATE_MAX, GATE_MIN, GATE_ON, HOP_MS, LEVEL_MAX, LEVEL_MIN},
+            gm,
             pad::scale_bits,
             sung::{loudness, midi, voice_gain, Ev, Singer, VoiceOpts, VoiceSrc},
-            Frame, NoteEvent, BEND_RANGE,
+            Frame, NoteEvent, Sound, BEND_RANGE,
         },
         log, record,
     },
@@ -90,7 +91,7 @@ struct Shared {
     /// For the synth, filled by the analysis thread.
     queue: Mutex<Vec<NoteEvent>>,
     /// Events already in the synth's ring (the straight way): the app only records them in a take.
-    played: Mutex<Vec<NoteEvent>>,
+    played: Mutex<Vec<(Instant, NoteEvent)>>,
     /// The synth's ring, once the app has an output stream.
     sink: Mutex<Option<VoiceTx>>,
     /// The four voice options (`VoiceOpts::bits`).
@@ -220,7 +221,9 @@ fn room_gate(levels: &mut [f32]) -> Option<f32> {
 }
 
 /// Hands `evs` to the synth's ring (the app records them in a take later), or, with no ring or a full one, to the queue the app plays.
-fn deliver(sh: &Shared, sink: &Option<VoiceTx>, evs: Vec<NoteEvent>) {
+/// `ago`: how many readings old each event is, the same length as `evs`.
+fn deliver(sh: &Shared, sink: &Option<VoiceTx>, evs: Vec<NoteEvent>, ago: &[u64]) {
+    let now = Instant::now();
     let mut left = &evs[..];
     if let Some(slot) = sink
         && let Some(p) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
@@ -231,7 +234,7 @@ fn deliver(sh: &Shared, sink: &Option<VoiceTx>, evs: Vec<NoteEvent>) {
         }
         let mut played = sh.played.lock().unwrap_or_else(|e| e.into_inner());
         if played.len() < QUEUE_MAX {
-            played.extend_from_slice(&left[..n]);
+            played.extend(left[..n].iter().zip(ago).map(|(e, &k)| (now.checked_sub(Duration::from_millis(k * HOP_MS as u64)).unwrap_or(now), *e)));
         }
         left = &left[n..];
     }
@@ -285,6 +288,8 @@ fn analyse(mut rx: Consumer<f32>, rate: u32, sh: Arc<Shared>, stop: Arc<AtomicBo
         det.level_only = !notes && room.is_none();
         let mut new_gate = None;
         let mut evs: Vec<NoteEvent> = Vec::new();
+        // The reading that made each event of `evs`.
+        let mut when: Vec<u64> = Vec::new();
         let (mut points, mut frames) = (Vec::new(), Vec::new());
         let wheel = |cents: i16| NoteEvent::Pitch((cents as f32 / (BEND_RANGE * 100.0)).clamp(-1.0, 1.0));
         det.push(&buf, |f| {
@@ -331,6 +336,7 @@ fn analyse(mut rx: Consumer<f32>, rate: u32, sh: Arc<Shared>, stop: Arc<AtomicBo
             }
             let voiced = f.hz10 > 0 && f.clarity() >= CLARITY;
             points.push(Point { raw: if voiced { midi(f.hz()) } else { f32::NAN }, note: singer.heard().unwrap_or(f32::NAN), level: f.level() });
+            when.resize(evs.len(), i);
             if i >= first {
                 frames.push(f);
             }
@@ -341,6 +347,8 @@ fn analyse(mut rx: Consumer<f32>, rate: u32, sh: Arc<Shared>, stop: Arc<AtomicBo
         }
         if !notes {
             // Voice: no note plays (the raw voice is heard instead); one ending is still let through.
+            let mut keep = evs.iter().map(|e| matches!(e, NoteEvent::NoteOff { .. }));
+            when.retain(|_| keep.next() == Some(true));
             evs.retain(|e| matches!(e, NoteEvent::NoteOff { .. }));
         }
         if done {
@@ -352,7 +360,9 @@ fn analyse(mut rx: Consumer<f32>, rate: u32, sh: Arc<Shared>, stop: Arc<AtomicBo
             if evs.iter().any(|e| matches!(e, NoteEvent::NoteOn { .. })) {
                 lat::decided();
             }
-            deliver(&sh, &sink, evs);
+            when.resize(evs.len(), i);
+            let ago: Vec<u64> = when.iter().map(|w| i.saturating_sub(w + 1)).collect();
+            deliver(&sh, &sink, evs, &ago);
         }
         if !points.is_empty() {
             let mut lane = sh.lane.lock().unwrap_or_else(|e| e.into_inner());
@@ -380,6 +390,8 @@ pub struct Mic {
     changed: Option<Feel>,
     /// Scale and Key, and the three choices once one was changed on screen (the app reads them once).
     key: u8,
+    /// The track plays a drum kit: no scale, no block on the right.
+    kit: bool,
     /// The octave was changed here, the app does not know it yet.
     stepped: bool,
     /// What the lane looked at last frame (`follow_range`).
@@ -398,7 +410,7 @@ impl Mic {
         sh.octave.store(START_OCTAVE as i8, Relaxed);
         sh.opts.store(VoiceOpts::ON.bits(), Relaxed);
         sh.ear.store(true, Relaxed);
-        Mic { sh, run: None, problem: None, sounding: None, changed: None, key: 0, stepped: false, view: Cell::new(None), #[cfg(test)] fake: None, #[cfg(test)] again: true }
+        Mic { sh, run: None, problem: None, sounding: None, changed: None, key: 0, kit: false, stepped: false, view: Cell::new(None), #[cfg(test)] fake: None, #[cfg(test)] again: true }
     }
 
     fn fake(&self) -> Option<&Arc<Vec<f32>>> {
@@ -561,9 +573,8 @@ impl Input for Mic {
 
     fn played(&mut self) -> Vec<(Instant, NoteEvent)> {
         let out = std::mem::take(&mut *self.sh.played.lock().unwrap_or_else(|e| e.into_inner()));
-        self.follow(&out);
-        let now = Instant::now();
-        out.into_iter().map(|e| (now, e)).collect() // a sung take is made from its readings: the time is not used
+        self.follow(&out.iter().map(|e| e.1).collect::<Vec<_>>());
+        out
     }
 
     fn connect(&mut self, tx: VoiceTx) {
@@ -626,9 +637,27 @@ impl Input for Mic {
         Some(Feel { notes: sh.notes.load(Relaxed), tune: sh.tune.load(Relaxed), gate: f32::from_bits(sh.manual_gate.load(Relaxed)), monitor: sh.ear.load(Relaxed) })
     }
 
+    fn octave_now(&mut self) -> (i32, (bool, bool)) {
+        let octave = self.octave();
+        // Locked during a take: it is made at the octave it began with.
+        let recording = self.sh.recording.load(Relaxed);
+        let can = |by: i32| !recording && (MIN_OCTAVE..=MAX_OCTAVE).contains(&(octave + by));
+        (octave, (can(-1), can(1)))
+    }
+
+    fn step_octave(&mut self, by: i32) {
+        self.sh.octave.store((self.octave() + by).clamp(MIN_OCTAVE, MAX_OCTAVE) as i8, Relaxed);
+        self.stepped = true;
+    }
+
+    fn set_sound(&mut self, sound: &Sound) {
+        self.kit = sound.instrument() == gm::KIT;
+    }
+
     fn set_scale(&mut self, scale: u8, key: u8, octave: i32) {
         self.key = key;
-        self.sh.scale.store(scale_bits(scale, key), Relaxed);
+        // A drum kit has no scale.
+        self.sh.scale.store(scale_bits(if self.kit { 0 } else { scale }, key), Relaxed);
         if !self.stepped {
             self.sh.octave.store(octave as i8, Relaxed);
         }
@@ -639,7 +668,7 @@ impl Input for Mic {
     }
 
     fn has_column(&self) -> bool {
-        self.sh.notes.load(Relaxed)
+        self.sh.notes.load(Relaxed) && !self.kit
     }
 
     fn feel_changed(&mut self) -> Option<Feel> {
@@ -653,18 +682,7 @@ impl Input for Mic {
     fn view(&mut self, ui: &mut Ui, rect: Rect) -> Vec<NoteEvent> {
         // The column of the other inputs is there in Notes; the switch does not move when it is clicked.
         let mut notes = self.sh.notes.load(Relaxed);
-        let (centre, col) = if notes { columns(ui, rect) } else { split(rect) };
-        if notes {
-            let octave = self.octave();
-            // Locked during a take: it is made at the octave it began with.
-            let recording = self.sh.recording.load(Relaxed);
-            let can = |by: i32| !recording && (MIN_OCTAVE..=MAX_OCTAVE).contains(&(octave + by));
-            let by = octave_group(ui, col, octave, (can(-1), can(1)));
-            if by != 0 {
-                self.sh.octave.store((octave + by) as i8, Relaxed);
-                self.stepped = true;
-            }
-        }
+        let centre = if notes && !self.kit { columns(ui, rect).0 } else if notes { rect } else { split(rect).0 };
         // From the top: the switch, the lane, the level. The last two take all the width there is.
         let side = (centre.width() - 2.0 * PAD).min(200.0);
         let mid = super::under_arrow(ui, centre, side);
@@ -930,6 +948,18 @@ mod tests {
 
     /// V14: a take starts and ends while the mic goes on: the ear gets every sample in order, no hole at R nor at Stop, and the take's
     /// file and its readings start on the same sample.
+    #[test]
+    fn events_read_in_one_batch_keep_their_own_times() {
+        let (tx, _rx) = rtrb::RingBuffer::new(8);
+        let sink: VoiceTx = Arc::new(Mutex::new(Some(tx)));
+        let mut mic = Mic::new();
+        let on = |key| NoteEvent::NoteOn { key, velocity: 100 };
+        deliver(&mic.sh, &Some(sink), vec![on(60), NoteEvent::NoteOff { key: 60 }, on(62)], &[30, 12, 0]);
+        let at: Vec<Instant> = mic.played().into_iter().map(|e| e.0).collect();
+        let gap = |a: usize, b: usize| at[b].duration_since(at[a]);
+        assert_eq!((gap(0, 1), gap(1, 2)), (Duration::from_millis(180), Duration::from_millis(120)));
+    }
+
     #[test]
     fn a_take_does_not_interrupt_what_is_heard() {
         // Every sample says its place, with a tone loud enough to be read.

@@ -18,17 +18,6 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// CPU time this thread has used, in ms: unlike the clock on the wall, it does not count what other programs take.
-fn thread_ms() -> u64 {
-    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::{GetCurrentThread, GetThreadTimes}};
-    let mut t = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
-    let [created, exited, kernel, user] = &mut t;
-    // SAFETY: four out values of the calling thread.
-    assert!(unsafe { GetThreadTimes(GetCurrentThread(), created, exited, kernel, user) } != 0);
-    let ms = |f: &FILETIME| (((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64) / 10_000;
-    ms(kernel) + ms(user)
-}
-
 /// A fingerprint of every sample (exact: same samples in the same order give the same value).
 pub(super) fn fingerprint(p: &Project) -> String {
     let mut chunks = Chunks::new(p, 0..p.len(), 1 << 16);
@@ -66,11 +55,11 @@ fn drive() {
     let (len0, name) = (t.len(), t.doc().name.clone());
     t.note(format!("ok   opened {name} ({len0} frames)"));
     // 2-4: C twice cuts the block in three; a click on the middle one selects it.
-    t.click(300.0, 150.0);
+    t.click(300.0, 120.0);
     t.press(Key::C);
-    t.click(600.0, 150.0);
+    t.click(600.0, 120.0);
     t.press(Key::C);
-    t.click(450.0, 150.0);
+    t.click(450.0, 120.0);
     let cut = t.doc().wave.range().map_or(0, |s| s.end - s.start);
     t.check(cut > 0 && t.project().tracks[0].blocks.len() == 3, format!("two cuts and a click selected the middle block: {cut} frames"));
     t.ctrl(Key::X); // 5
@@ -206,7 +195,7 @@ fn drive_session() {
         doc.export.format = format;
         doc.export.picked = true;
         let target = doc.export.folder.join(format!("drive export.{format}"));
-        doc.export.confirmed.insert(target);
+        doc.export.confirmed.insert((target, false));
         let started = Instant::now();
         t.ctrl(Key::S);
         let saved = t.a().status.as_ref().is_some_and(|(s, _)| s.starts_with("Saved to") && s.ends_with(ext));
@@ -230,7 +219,7 @@ fn drive_session() {
         }
         Err(crate::core::Error::Cancelled)
     });
-    doc.task = Some((TaskKind::Save { target: never }, Instant::now()));
+    doc.task = Some((TaskKind::Save { target: never, part: false }, Instant::now()));
     let closing = Instant::now();
     t.close();
     let asked = matches!(t.a().dialog, Some(Dialog::StopSaving)) && t.doc().ed.task_status().is_some();
@@ -266,7 +255,7 @@ fn drive_session() {
     t.finish();
 }
 
-/// Find silences from the Edit menu action, toggle a region off and on by clicking it, Delete
+/// Find silences from their command, toggle a region off and on by clicking it, Delete
 /// removes them all in one step, Ctrl+Z brings back the exact audio (the old `--dev-drive-find`).
 #[test]
 fn drive_find() {
@@ -295,9 +284,9 @@ fn drive_find() {
     let first = &doc.find.as_ref().unwrap().regions[0].1;
     let x = doc.wave.area.left() + HEADER_W + ((((first.start + first.end) / 2) as f64 - doc.wave.view.start) / doc.wave.view.fpp) as f32;
     let on = |t: &T| t.doc().find.as_ref().and_then(|f| f.on.first().copied());
-    t.click(x, 150.0);
+    t.click(x, 120.0);
     t.check(on(&t) == Some(false), "a click on a region unselects it");
-    t.click(x, 150.0);
+    t.click(x, 120.0);
     t.check(on(&t) == Some(true), "a second click selects it again");
     let doc = t.doc();
     let f = doc.find.as_ref().unwrap();
@@ -311,77 +300,6 @@ fn drive_find() {
     t.ctrl(Key::Z);
     let len = t.len();
     t.check(len == len0 && fingerprint(t.project()) == before, format!("one Ctrl+Z brought back the exact audio: {len} frames"));
-    t.finish();
-}
-
-/// Batch window on a folder: tick Normalize, Run to the end (no frame over 250 ms), check every
-/// file's state and output; Close, reopen, Run and Cancel at once: the rest is cancelled (the old
-/// `--dev-drive-batch`, on a mixed folder with a space and an accent in its path).
-#[test]
-fn drive_batch() {
-    use crate::core::batch::FileState;
-    let dir = test_dir("batch");
-    let (input, out) = (dir.join("lot é in"), dir.join("lot é out"));
-    let _ = std::fs::remove_dir_all(&input);
-    let _ = std::fs::remove_dir_all(&out);
-    std::fs::create_dir_all(&input).unwrap();
-    tone_file(&input, "take 1.wav", 20.0, 44_100, false);
-    for (name, secs) in [("voix é.mp3", 15.0), ("loop.flac", 12.0)] {
-        let p = Project::from_source(super::fixtures::tone(name, secs, &[]));
-        let path = input.join(name);
-        let enc = crate::core::encode::for_path(&path).unwrap();
-        crate::core::encode::export(&p, 0..p.len(), enc, &crate::core::export::encode_opts(&p), &path, &Default::default()).unwrap();
-    }
-    std::fs::write(input.join("broken.mp3"), "not a sound").unwrap();
-    let mut t = T::new(Setup { name: "batch", ..Default::default() });
-    t.app().settings.batch.folder = Some(out.clone());
-    t.act(Action::Batch(vec![input.clone()]));
-    t.wait(400); // the window centres itself first
-    t.check(t.a().batch.is_some(), "the batch window opens");
-    t.click(782.0, 479.0); // Normalize tick (one step row lower since Voice style joined the list)
-    let steps = t.a().settings.batch.steps.clone();
-    t.check(steps == ["normalize"], format!("Normalize ticked: steps {steps:?}"));
-    // 5: Run, and no frame may freeze while the files are processed.
-    let running = |t: &T| t.a().batch.as_ref().is_some_and(|w| w.running());
-    t.click(1082.0, 681.0);
-    // The run stays where it is: a frame that waited for it would last until the hold gives up.
-    let hold = |t: &T, on: bool| t.a().batch.as_ref().is_some_and(|w| w.hold(if on { 0.0 } else { f32::INFINITY }));
-    hold(&t, true);
-    t.frames(10);
-    t.check(hold(&t, false), "frames are drawn while the run stands still");
-    let mut longest = 0;
-    let done = |t: &T| !running(t) && t.a().batch.as_ref().and_then(|w| w.states()).is_some_and(|s| !s.is_empty());
-    for _ in 0..12_000 {
-        let started = thread_ms();
-        t.frame();
-        longest = longest.max(thread_ms() - started);
-        if done(&t) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let states = t.a().batch.as_ref().and_then(|w| w.states()).unwrap_or_default();
-    let done: Vec<_> = states.iter().filter_map(|s| if let FileState::Done(p) = s { Some(p.clone()) } else { None }).collect();
-    let failed = states.iter().filter(|s| matches!(s, FileState::Failed(_))).count();
-    let outs_ok = done.iter().all(|p| p.is_file() && p.starts_with(&out));
-    t.note(format!("     states {states:?}"));
-    t.check(done.len() + 1 == states.len() && failed == 1 && outs_ok, format!("run: {} done (outputs in the folder {outs_ok}), {failed} failed", done.len()));
-    // The work of the frame itself, whatever else runs on the machine.
-    t.check(longest < 500, format!("no frame froze during the run (longest frame {longest} ms of work)"));
-    // 7-13: Close, reopen on the same folder, Run, and Cancel at once.
-    t.click(1076.0, 681.0); // Close
-    t.act(Action::Batch(vec![input]));
-    t.wait(400);
-    t.check(t.a().batch.is_some(), "the batch window opens");
-    t.click(1082.0, 681.0); // Run
-    hold(&t, true);
-    t.check(running(&t), "the second run is still going when Cancel is pressed");
-    t.click(1072.0, 681.0); // Cancel
-    t.until(120_000, |a| a.batch.as_ref().is_some_and(|w| !w.running()));
-    let states = t.a().batch.as_ref().and_then(|w| w.states()).unwrap_or_default();
-    let skipped = states.iter().filter(|s| matches!(s, FileState::Skipped)).count();
-    t.note(format!("     states {states:?}"));
-    t.check(skipped > 0 && !states.contains(&FileState::Waiting), format!("Cancel stops the run: {skipped} cancelled"));
     t.finish();
 }
 
@@ -426,14 +344,39 @@ fn drive_multitrack() {
     add_track(&mut t);
     t.settle();
     t.check(n(&t) == 4 && t.project().tracks[3].blocks.is_empty() && sel_t(&t) == 3, format!("+ Track added an empty selected track '{}'", t.project().tracks[3].name));
-    // 6-10: M of track 1, S of track 2.
+    // 6-10: a click on track 1's speaker, a hold on track 2's.
     let (ax, l0, l1) = (area(&t).left(), lane(&t, 0), lane(&t, 1));
-    t.click(ax + HEADER_W - 37.0, l0 + 15.0);
+    let speaker = ax + HEADER_W - 24.0;
+    t.click(speaker, l0 + 24.0);
     let p = t.project();
-    t.check(p.tracks[0].mute && !p.audible(0), "M mutes track 1");
-    t.click(ax + HEADER_W - 19.0, l1 + 15.0);
+    t.check(p.tracks[0].mute && !p.audible(0), "a click on the speaker mutes track 1");
+    let hold = |t: &mut T| {
+        t.pointer(speaker, l1 + 24.0, Some(true));
+        t.frames(30);
+        t.pointer(speaker, l1 + 24.0, Some(false));
+        t.frames(2);
+    };
+    hold(&mut t);
     let p = t.project();
-    t.check(p.tracks[1].solo && (0..4).filter(|i| p.audible(*i)).eq([1]), "S solos track 2: only it is heard");
+    t.check(p.tracks[1].solo && !p.tracks[1].mute && (0..4).filter(|i| p.audible(*i)).eq([1]), "held down, track 2 is alone and its release is not a click");
+    hold(&mut t);
+    let p = t.project();
+    t.check(!p.tracks[1].solo && !p.tracks[1].mute && !p.audible(0) && p.audible(2), "held again, everyone is back and the mute stays");
+    // The name bar: dragged sideways it is the volume (one undo step), a middle click resets it.
+    let was = t.project().tracks[1].volume_db;
+    t.pointer(ax + 40.0, l1 + 24.0, Some(true));
+    t.pointer(ax + 25.0, l1 + 24.0, None);
+    t.pointer(ax + 10.0, l1 + 24.0, None);
+    t.pointer(ax + 10.0, l1 + 24.0, Some(false));
+    t.frames(2);
+    let db = t.project().tracks[1].volume_db;
+    // 30 of the bar's 118 points of 48 dB.
+    t.check(was == 0.0 && db == -12.0 && t.project().tracks[1].id == t.doc().wave.track, format!("30 points to the left on the name bar: {db} dB"));
+    t.app().doc.as_mut().unwrap().ed.undo().unwrap();
+    t.check(t.project().tracks[1].volume_db == 0.0, "one undo gave the volume back");
+    t.app().doc.as_mut().unwrap().ed.redo().unwrap();
+    hold(&mut t);
+    t.check((0..4).filter(|i| t.project().audible(*i)).eq([1]), "track 2 alone again");
     // 10-13: C twice in track 3, a click on its middle block selects it; Ctrl+X cuts there only.
     let l2 = lane(&t, 2);
     for dx in [100.0, 300.0] {
@@ -482,7 +425,7 @@ fn drive_multitrack() {
     t.check(t.project().tracks[2].blocks.len() == 2 && t.project().tracks[2].blocks.iter().all(|b| b.source.data[0] == b.source.data[1]), "Convert to mono on track 3 alone kept its pieces and their fades");
     t.ctrl(Key::Z);
     t.settle();
-    // The steps below want one piece: written as the batch window does.
+    // The steps below want one piece: written as `micus process` does.
     let len3 = t.project().tracks[2].len();
     let one = effects::apply(t.project().clone(), 2, effects::find("mono").unwrap(), &[], 0..len3, &Default::default()).unwrap();
     t.app().doc.as_mut().unwrap().ed.apply(one).unwrap();
@@ -592,7 +535,7 @@ fn drive_multitrack() {
     t.ctrl(Key::S);
     let target = t.doc().export.target();
     let size = std::fs::metadata(&target).map_or(0, |m| m.len());
-    t.check(t.doc().export.armed.as_ref() == Some(&target) && size == 1 && t.a().dialog.is_none(), "SAVE onto an existing file turns into REPLACE, no dialog");
+    t.check(t.doc().export.armed.as_ref().map(|a| &a.0) == Some(&target) && size == 1 && t.a().dialog.is_none(), "SAVE onto an existing file turns into REPLACE, no dialog");
     t.press(Key::Escape);
     t.check(t.doc().export.armed.is_none(), "Esc cancels REPLACE");
     t.ctrl(Key::S);
@@ -751,8 +694,8 @@ fn drive_multitrack() {
         t.ctrl(Key::Z);
     }
     let same = expect[0] == fingerprint(t.project());
-    // insert, insert, + Track, M, S, 2 cuts (C), cut, fade in, mono, move, delete, + Track, block move, 1 drop (the other one was undone above)
-    t.check(undone == 16 && n(&t) == 1 && t.len() == len0 && same, format!("{undone} Ctrl+Z brought back the one track with the exact audio"));
+    // insert, insert, + Track, speaker click, 2 holds, volume bar, hold, 2 cuts (C), cut, fade in, mono, move, delete, + Track, block move, 1 drop (the other one was undone above)
+    t.check(undone == 19 && n(&t) == 1 && t.len() == len0 && same, format!("{undone} Ctrl+Z brought back the one track with the exact audio"));
     t.finish();
 }
 
@@ -788,7 +731,7 @@ fn drive_mix() {
     doc.export.format = "wav";
     doc.export.picked = true;
     let target = doc.export.folder.join("drive mix.wav");
-    doc.export.confirmed.insert(target);
+    doc.export.confirmed.insert((target, false));
     let started = Instant::now();
     t.ctrl(Key::S);
     let saved = t.a().status.as_ref().is_some_and(|(s, _)| s.starts_with("Saved to") && s.ends_with("drive mix.wav"));
